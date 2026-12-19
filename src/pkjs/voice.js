@@ -240,7 +240,8 @@ function transcribe(s) {
     full = text.slice(0, TELEGRAM_MAX_CHARS);
     preview = fit(full, PREVIEW_BYTES);
     if (preview !== full) preview = preview.replace(/\s+$/, '') + '...';
-    sendToWatch(message('voice_text', {Text: preview}));
+    // Count: the length of the whole transcript when the watch gets only its start.
+    sendToWatch(message('voice_text', {Text: preview, Count: preview === full ? 0 : full.length}));
   };
   // The Pebble app marks a request it refused (network permission not granted yet).
   xhr.onerror = function() { failed(xhr._notAllowed ? 'allow network access in the Pebble app' : 'no connection'); };

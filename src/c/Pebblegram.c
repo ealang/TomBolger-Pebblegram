@@ -6413,8 +6413,8 @@ static void start_system_dictation(void) {
 // A message is recorded by streaming the microphone to the phone
 // (src/pkjs/voice.js) instead of by Pebble dictation, so it can run for
 // minutes. The phone transcribes it with the OpenAI key from the settings page
-// and sends the text back, and from there it is confirmed and sent exactly
-// like a dictated message. There is no falling back to dictation: when the
+// and sends the text back; the screen shows it to be read, and Select sends it
+// the way a dictated message is sent. There is no falling back to dictation: when the
 // stream or the transcription cannot be had, the screen says why.
 
 #if VOICE_LONG_AVAILABLE
@@ -6424,7 +6424,7 @@ static void start_system_dictation(void) {
 #define VOICE_TRANSCRIBE_TIMEOUT_MS 150000
 #define VOICE_CMD_TRIES 25
 
-typedef enum { VoiceRecording, VoiceTranscribing, VoiceFailed } VoiceState;
+typedef enum { VoiceRecording, VoiceTranscribing, VoiceReview, VoiceFailed } VoiceState;
 enum { VoiceCmdBegin, VoiceCmdFinish, VoiceCmdRetry, VoiceCmdCancel, VoiceCmdCount };
 static const char *const VOICE_COMMANDS[VoiceCmdCount] = {
   "voice_begin", "voice_finish", "voice_retry", "voice_cancel"
@@ -6443,6 +6443,9 @@ static uint32_t s_voice_elapsed_ms;
 static uint64_t s_voice_run_start_ms;
 static uint16_t s_voice_phone_tenths;
 static uint8_t s_voice_phone_level;
+static int16_t s_voice_review_scroll;
+static int16_t s_voice_review_max_scroll;
+static uint16_t s_voice_review_chars;  // length of the whole transcript when only its start is shown
 static uint8_t s_voice_cmd_pending;
 static uint8_t s_voice_cmd_tries;
 static AppTimer *s_voice_tick_timer;
@@ -6656,6 +6659,44 @@ static void voice_finish(void) {
   voice_await_transcript();
 }
 
+#define VOICE_REVIEW_STEP 54
+
+// The transcript, to read before it is sent: Up and Down scroll it, Select
+// sends, Back drops it.
+static void voice_review_draw(GContext *ctx, GRect bounds) {
+  int16_t w = bounds.size.w;
+  int16_t inset = PBL_IF_ROUND_ELSE(w / 7, 8);
+  int16_t top = PBL_IF_ROUND_ELSE(26, 4);
+  int16_t footer = PBL_IF_ROUND_ELSE(46, 24);
+  GRect view = GRect(inset, top, w - 2 * inset, bounds.size.h - top - footer);
+  GSize size = graphics_text_layout_get_content_size(
+      s_pending_text, font_18(), GRect(0, 0, view.size.w, 4000),
+      GTextOverflowModeWordWrap, GTextAlignmentLeft);
+  int16_t max_scroll = size.h + 6 > view.size.h ? size.h + 6 - view.size.h : 0;
+  s_voice_review_max_scroll = max_scroll;
+  if (s_voice_review_scroll > max_scroll) {
+    s_voice_review_scroll = max_scroll;
+  }
+  graphics_draw_text(ctx, s_pending_text, font_18(),
+                     GRect(view.origin.x, view.origin.y - s_voice_review_scroll, view.size.w, size.h + 8),
+                     GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
+  // The text is drawn past the view while scrolled; cover what sticks out.
+  graphics_context_set_fill_color(ctx, TG_LIST_BG);
+  graphics_fill_rect(ctx, GRect(0, 0, w, top), 0, GCornerNone);
+  graphics_fill_rect(ctx, GRect(0, bounds.size.h - footer, w, footer), 0, GCornerNone);
+  graphics_context_set_stroke_color(ctx, TG_TEXT);
+  graphics_draw_line(ctx, GPoint(inset, bounds.size.h - footer),
+                     GPoint(w - inset, bounds.size.h - footer));
+  char hint[48];
+  if (s_voice_review_chars) {
+    snprintf(hint, sizeof(hint), "Select: send all %d chars", (int)s_voice_review_chars);
+  } else {
+    snprintf(hint, sizeof(hint), "Select: send   Back: cancel");
+  }
+  graphics_draw_text(ctx, hint, font_14(), GRect(0, bounds.size.h - footer + 1, w, 18),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+}
+
 static void voice_layer_update_proc(Layer *layer, GContext *ctx) {
   GRect bounds = layer_get_bounds(layer);
   int16_t w = bounds.size.w;
@@ -6663,6 +6704,10 @@ static void voice_layer_update_proc(Layer *layer, GContext *ctx) {
   graphics_context_set_fill_color(ctx, TG_LIST_BG);
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
   graphics_context_set_text_color(ctx, TG_TEXT);
+  if (s_voice_state == VoiceReview) {
+    voice_review_draw(ctx, bounds);
+    return;
+  }
 
   const char *title = s_voice_state == VoiceTranscribing ? "Transcribing..." :
                       s_voice_state == VoiceFailed ? "Voice failed" :
@@ -6709,6 +6754,14 @@ static void voice_layer_update_proc(Layer *layer, GContext *ctx) {
 static void voice_select_click_handler(ClickRecognizerRef recognizer, void *context) {
   if (s_voice_state == VoiceRecording) {
     voice_finish();
+  } else if (s_voice_state == VoiceReview) {
+    if (s_pending_edit_message_id[0]) {
+      edit_selected_message(s_pending_text);
+    } else {
+      send_text_message(s_pending_text, s_pending_send_as_reply);
+    }
+    s_pending_send_as_reply = false;
+    voice_close();
   } else if (s_voice_state == VoiceFailed) {
     if (s_voice_elapsed_ms > 0) {  // the phone has a recording: transcribe it again
       voice_cmd_queue(VoiceCmdRetry);
@@ -6720,13 +6773,29 @@ static void voice_select_click_handler(ClickRecognizerRef recognizer, void *cont
 }
 
 static void voice_back_click_handler(ClickRecognizerRef recognizer, void *context) {
+  if (s_voice_state == VoiceReview) {
+    s_pending_edit_message_id[0] = '\0';
+    s_pending_send_as_reply = false;
+  }
   voice_cmd_queue(VoiceCmdCancel);
   window_stack_pop(true);
+}
+
+static void voice_scroll_click_handler(ClickRecognizerRef recognizer, void *context) {
+  if (s_voice_state != VoiceReview) {
+    return;
+  }
+  int16_t to = s_voice_review_scroll +
+      (click_recognizer_get_button_id(recognizer) == BUTTON_ID_UP ? -VOICE_REVIEW_STEP : VOICE_REVIEW_STEP);
+  s_voice_review_scroll = to < 0 ? 0 : PG_MIN(to, s_voice_review_max_scroll);
+  voice_mark_dirty();
 }
 
 static void voice_click_config_provider(void *context) {
   window_single_click_subscribe(BUTTON_ID_SELECT, voice_select_click_handler);
   window_single_click_subscribe(BUTTON_ID_BACK, voice_back_click_handler);
+  window_single_repeating_click_subscribe(BUTTON_ID_UP, 120, voice_scroll_click_handler);
+  window_single_repeating_click_subscribe(BUTTON_ID_DOWN, 120, voice_scroll_click_handler);
 }
 
 static void voice_window_load(Window *window) {
@@ -6821,8 +6890,13 @@ static void voice_phone_message(const char *type, DictionaryIterator *iter) {
     }
     copy_cstr(s_pending_text, MAX_TEXT, text);
     s_pending_chat_command[0] = '\0';
-    voice_close();
-    show_action_window(ActionMenuConfirm);
+    cancel_timer(&s_voice_transcribe_timer);
+    s_voice_review_chars = tuple_int(iter, MESSAGE_KEY_Count, 0);
+    s_voice_review_scroll = 0;
+    s_voice_review_max_scroll = 0;
+    s_voice_state = VoiceReview;
+    vibes_short_pulse();
+    voice_mark_dirty();
   }
 }
 
