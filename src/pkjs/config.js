@@ -110,8 +110,8 @@ var config = [
       {type: 'heading', defaultValue: 'Long voice messages (prototype)'},
       {
         type: 'text',
-        defaultValue: 'With an OpenAI API key saved, Voice on Pebble Time 2 and Round 2 records for as long ' +
-          'as you like (up to 10 minutes) and OpenAI transcribes it, instead of Pebble dictation. ' +
+        defaultValue: 'On Pebble Time 2 and Round 2, Voice records for as long as you like (up to 10 minutes) ' +
+          'and OpenAI transcribes it, instead of Pebble dictation. It needs an OpenAI API key. ' +
           'The key is kept on this phone only. Leave the field blank to keep the saved key; enter "none" to remove it.'
       },
       {

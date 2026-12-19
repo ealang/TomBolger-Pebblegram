@@ -469,7 +469,14 @@ static char s_native_deferred_keyboard_target[MAX_ID];
 static char s_full_text_title[MAX_SENDER + 10];
 static char *s_full_text_body;
 
+// Long voice messages replace Pebble dictation where the watch can stream its
+// microphone to the phone.
+#if defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO)
+#define VOICE_LONG_AVAILABLE 1
+#else
+#define VOICE_LONG_AVAILABLE 0
 static DictationSession *s_dictation_session;
+#endif
 
 // The big arrays live on the heap (see init): an app's code + static data must
 // stay under 64 KB, and every byte here counts against that.
@@ -6381,6 +6388,7 @@ static void show_action_window(ActionMenuMode mode) {
   window_stack_push(s_action_window, true);
 }
 
+#if !VOICE_LONG_AVAILABLE
 static void dictation_callback(DictationSession *session, DictationSessionStatus status,
                                char *transcription, void *context) {
   if (status == DictationSessionStatusSuccess && transcription) {
@@ -6398,16 +6406,18 @@ static void start_system_dictation(void) {
   }
   dictation_session_start(s_dictation_session);
 }
+#endif
 
 // --- Long voice messages (prototype) ------------------------------------------
 //
-// With an OpenAI key saved in the phone's settings page, a message is recorded
-// by streaming the microphone to the phone (src/pkjs/voice.js) instead of by
-// Pebble dictation, so it can run for minutes. The phone transcribes it and
-// sends the text back, and from there it is confirmed and sent exactly like a
-// dictated message. Whenever the stream cannot be used, dictation still is.
+// A message is recorded by streaming the microphone to the phone
+// (src/pkjs/voice.js) instead of by Pebble dictation, so it can run for
+// minutes. The phone transcribes it with the OpenAI key from the settings page
+// and sends the text back, and from there it is confirmed and sent exactly
+// like a dictated message. There is no falling back to dictation: when the
+// stream or the transcription cannot be had, the screen says why.
 
-#if defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO)
+#if VOICE_LONG_AVAILABLE
 #define VOICE_TICK_MS 250
 #define VOICE_START_TRIES 40             // about 10 s of asking for the stream
 #define VOICE_MAX_MS (10 * 60 * 1000)
@@ -6420,7 +6430,6 @@ static const char *const VOICE_COMMANDS[VoiceCmdCount] = {
   "voice_begin", "voice_finish", "voice_retry", "voice_cancel"
 };
 
-static bool s_voice_long;          // the phone has a key: long recording is on
 static Window *s_voice_window;
 static Layer *s_voice_layer;
 static VoiceState s_voice_state;
@@ -6429,6 +6438,7 @@ static bool s_voice_stream_on;
 static bool s_voice_start_pending; // the stream was not accepted; the tick asks again
 static bool s_voice_resume_pending;// a pop-up took the stream; it restarts when focus returns
 static uint8_t s_voice_start_tries;
+static uint8_t s_voice_wait_ticks;  // ticks spent waiting for the stream to open
 static uint32_t s_voice_elapsed_ms;
 static uint64_t s_voice_run_start_ms;
 static uint16_t s_voice_phone_tenths;
@@ -6441,6 +6451,7 @@ static AppTimer *s_voice_transcribe_timer;
 static char s_voice_error[96];
 
 static void voice_finish(void);
+static void voice_record(void);
 
 // The microphone stream calls arrived in firmware 4.43; on anything older
 // they would jump off the end of the firmware's function table.
@@ -6514,12 +6525,7 @@ static void voice_fail(const char *why) {
   voice_mark_dirty();
 }
 
-// Nothing was recorded and the stream is not to be had: use dictation.
-static void voice_fall_back(void) {
-  s_voice_recording = false;
-  voice_close();
-  start_system_dictation();
-}
+#define VOICE_REFUSED "The phone refused the microphone. Allow it for this app in the Pebble app"
 
 static void voice_stream_started(void *context) {
   s_voice_stream_on = true;
@@ -6551,7 +6557,7 @@ static void voice_stream_stopped(MicStreamStopReason reason, void *context) {
       s_voice_start_pending = true;
       return;
     }
-    voice_fall_back();
+    voice_fail(VOICE_REFUSED);
     return;
   }
   // The phone or the firmware ended it; what was heard so far is the message.
@@ -6576,7 +6582,7 @@ static void voice_stream_start(void) {
   if (s_voice_elapsed_ms > 0) {
     voice_finish();
   } else {
-    voice_fall_back();
+    voice_fail(VOICE_REFUSED);
   }
 }
 
@@ -6590,6 +6596,18 @@ static void voice_tick(void *data) {
     if (!s_voice_recording) {
       return;
     }
+  }
+  if (s_voice_stream_on || s_voice_resume_pending) {
+    s_voice_wait_ticks = 0;
+  } else if (++s_voice_wait_ticks >= VOICE_START_TRIES + 8) {
+    // Asked for, never refused, never opened.
+    mic_stream_to_phone_stop();
+    if (s_voice_elapsed_ms > 0) {
+      voice_finish();
+    } else {
+      voice_fail("The microphone stream did not start. Is the phone connected?");
+    }
+    return;
   }
   if (voice_elapsed_ms() >= VOICE_MAX_MS) {
     vibes_double_pulse();
@@ -6659,7 +6677,7 @@ static void voice_layer_update_proc(Layer *layer, GContext *ctx) {
     int16_t inset = w / 8;
     graphics_draw_text(ctx, s_voice_error, font_18(), GRect(inset, y + 34, w - 2 * inset, 88),
                        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-    hint = "Select: retry   Back: cancel";
+    hint = "Select: try again   Back: cancel";
   } else {
     char text[32];
     uint32_t seconds = voice_elapsed_ms() / 1000;
@@ -6692,8 +6710,12 @@ static void voice_select_click_handler(ClickRecognizerRef recognizer, void *cont
   if (s_voice_state == VoiceRecording) {
     voice_finish();
   } else if (s_voice_state == VoiceFailed) {
-    voice_cmd_queue(VoiceCmdRetry);
-    voice_await_transcript();
+    if (s_voice_elapsed_ms > 0) {  // the phone has a recording: transcribe it again
+      voice_cmd_queue(VoiceCmdRetry);
+      voice_await_transcript();
+    } else {
+      voice_record();
+    }
   }
 }
 
@@ -6735,8 +6757,11 @@ static void voice_window_unload(Window *window) {
   }
 }
 
-static void voice_open(void) {
-  if (s_voice_window) {
+// Starts a recording on the open voice screen.
+static void voice_record(void) {
+  if (!voice_stream_available()) {
+    s_voice_elapsed_ms = 0;
+    voice_fail("Long voice messages need firmware 4.43 or newer");
     return;
   }
   s_voice_state = VoiceRecording;
@@ -6745,9 +6770,21 @@ static void voice_open(void) {
   s_voice_start_pending = false;
   s_voice_resume_pending = false;
   s_voice_start_tries = 0;
+  s_voice_wait_ticks = 0;
   s_voice_elapsed_ms = 0;
   s_voice_phone_tenths = 0;
   s_voice_phone_level = 0;
+  voice_cmd_queue(VoiceCmdBegin);
+  cancel_timer(&s_voice_tick_timer);
+  s_voice_tick_timer = app_timer_register(VOICE_TICK_MS, voice_tick, NULL);
+  voice_stream_start();
+  voice_mark_dirty();
+}
+
+static void start_dictation(void) {
+  if (s_voice_window) {
+    return;
+  }
   s_voice_window = window_create();
   window_set_click_config_provider(s_voice_window, voice_click_config_provider);
   window_set_window_handlers(s_voice_window, (WindowHandlers) {
@@ -6755,16 +6792,10 @@ static void voice_open(void) {
     .unload = voice_window_unload
   });
   window_stack_push(s_voice_window, true);
-  voice_cmd_queue(VoiceCmdBegin);
-  s_voice_tick_timer = app_timer_register(VOICE_TICK_MS, voice_tick, NULL);
-  voice_stream_start();
+  voice_record();
 }
 
 static void voice_phone_message(const char *type, DictionaryIterator *iter) {
-  if (strcmp(type, "voice_mode") == 0) {
-    s_voice_long = tuple_int(iter, MESSAGE_KEY_Count, 0) != 0;
-    return;
-  }
   if (!s_voice_window) {
     return;  // cancelled meanwhile
   }
@@ -6776,6 +6807,10 @@ static void voice_phone_message(const char *type, DictionaryIterator *iter) {
     char *error = tuple_cstring(iter, MESSAGE_KEY_Error);
     if (s_voice_recording) {
       mic_stream_to_phone_stop();
+      s_voice_stream_on = false;
+    }
+    if (s_voice_recording || !tuple_int(iter, MESSAGE_KEY_Count, 0)) {
+      s_voice_elapsed_ms = 0;  // nothing is kept on the phone: Select records again
     }
     voice_fail(error ? error : "Voice failed");
   } else if (strcmp(type, "voice_text") == 0 && s_voice_state == VoiceTranscribing) {
@@ -6791,13 +6826,6 @@ static void voice_phone_message(const char *type, DictionaryIterator *iter) {
   }
 }
 
-static void start_dictation(void) {
-  if (s_voice_long && voice_stream_available()) {
-    voice_open();
-  } else {
-    start_system_dictation();
-  }
-}
 #else
 static void voice_phone_message(const char *type, DictionaryIterator *iter) {}
 
@@ -7549,9 +7577,11 @@ static void deinit(void) {
   cancel_timer(&s_chat_retry_timer);
   destroy_chat_avatars();
   destroy_message_images();
+#if !VOICE_LONG_AVAILABLE
   if (s_dictation_session) {
     dictation_session_destroy(s_dictation_session);
   }
+#endif
   free_image_transfer_buffer();
   free_avatar_transfer_buffer();
   free_full_text_body();

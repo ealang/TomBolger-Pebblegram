@@ -1,11 +1,11 @@
 // Long voice messages, phone side (prototype).
 //
-// With an OpenAI key saved in the settings page, the watch streams its
-// microphone here instead of using Pebble dictation (16 kHz mono pcm16le, one
-// `audiostream` event per ~100 ms), so a message is not limited to what one
-// dictation takes. When the watch says the recording is over, it is
-// transcribed by OpenAI and the text goes back to the watch, which confirms
-// and sends it the way it does a dictated message.
+// The watch streams its microphone here instead of using Pebble dictation
+// (16 kHz mono pcm16le, one `audiostream` event per ~100 ms), so a message is
+// not limited to what one dictation takes. When the watch says the recording
+// is over, it is transcribed by OpenAI, with the key from the settings page,
+// and the text goes back to the watch, which confirms and sends it the way it
+// does a dictated message.
 //
 // The watch only holds a short message, so it is shown the start of a long
 // transcript; when it sends that text back unchanged, expand() swaps in the
@@ -64,13 +64,10 @@ function message(type, fields) {
   return payload;
 }
 
-function sendMode() {
-  sendToWatch(message('voice_mode', {Count: enabled() ? 1 : 0}));
-}
-
 function fail(why) {
   log('voice: ' + why);
-  sendToWatch(message('voice_error', {Error: why.slice(0, 90)}));
+  // Count tells the watch whether a retry has a recording to work on.
+  sendToWatch(message('voice_error', {Error: why.slice(0, 90), Count: kept ? 1 : 0}));
 }
 
 // --- The stream ---------------------------------------------------------------
@@ -133,7 +130,9 @@ function finishIfDone() {
 function handleCommand(command) {
   if (command === 'voice_begin') {          // a new recording, not a resumed one
     ended = null;
+    kept = null;
     finished = false;
+    if (!enabled()) fail('No OpenAI key. Add one in this app\'s settings in the Pebble app');
   } else if (command === 'voice_finish') {  // can arrive before or after the stream's stop
     finished = true;
     finishIfDone();
@@ -276,7 +275,6 @@ function applySettings(settings) {
   var model = value('OpenAiModel');
   if (model) localStorage.setItem(MODEL_KEY, model);
   else localStorage.removeItem(MODEL_KEY);
-  sendMode();
 }
 
 function init(options) {
@@ -291,7 +289,6 @@ function init(options) {
 module.exports = {
   init: init,
   enabled: enabled,
-  sendMode: sendMode,
   handleCommand: handleCommand,
   expand: expand,
   applySettings: applySettings

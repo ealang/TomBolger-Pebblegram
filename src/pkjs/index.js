@@ -2078,7 +2078,6 @@ Pebble.addEventListener('ready', function() {
   logLaunch('Pebble ready event');
   configureForPlatform();
   sendSavedAppearance();
-  voice.sendMode();
   if (pendingQr) {
     sendToWatch(pendingQr);
     pendingQr = null;

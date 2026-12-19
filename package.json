@@ -11,8 +11,8 @@
     "build:emoji": "node tools/build-emoji-data.mjs"
   },
   "pebble": {
-    "displayName": "Pebblegram",
-    "uuid": "2430a9d0-5be9-4850-b259-821030705e46",
+    "displayName": "Pebblegram Long",
+    "uuid": "d8a556a7-a746-4678-a17b-e097a2c837bd",
     "sdkVersion": "3",
     "manifestVersion": 1,
     "enableMultiJS": true,
