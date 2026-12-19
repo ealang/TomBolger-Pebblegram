@@ -104,8 +104,65 @@ var config = [
       {type: 'toggle', messageKey: 'BigEmoji', label: 'Big emoji messages', defaultValue: true}
     ]
   },
+  {
+    type: 'section',
+    items: [
+      {type: 'heading', defaultValue: 'Long voice messages (prototype)'},
+      {
+        type: 'text',
+        defaultValue: 'With an OpenAI API key saved, Voice on Pebble Time 2 and Round 2 records for as long ' +
+          'as you like (up to 10 minutes) and OpenAI transcribes it, instead of Pebble dictation. ' +
+          'The key is kept on this phone only. Leave the field blank to keep the saved key; enter "none" to remove it.'
+      },
+      {
+        type: 'input',
+        messageKey: 'OpenAiKey',
+        label: 'OpenAI API key',
+        defaultValue: '',
+        attributes: {type: 'password', placeholder: 'not set', autocomplete: 'off'}
+      },
+      {
+        type: 'input',
+        messageKey: 'OpenAiModel',
+        label: 'Transcription model',
+        defaultValue: '',
+        attributes: {placeholder: 'gpt-4o-transcribe', autocapitalize: 'off', autocorrect: 'off'}
+      }
+    ]
+  },
   {type: 'submit', defaultValue: 'Save'}
 ];
+
+function voiceKeyItem() {
+  var found = null;
+  config.forEach(function(section) {
+    (section.items || []).forEach(function(item) {
+      if (item.messageKey === 'OpenAiKey') {
+        found = item;
+      }
+    });
+  });
+  return found;
+}
+
+// The page says whether a key is saved, and is never given the key.
+function setVoiceKeySaved(saved) {
+  voiceKeyItem().attributes.placeholder = saved ? 'saved - leave blank to keep' : 'not set';
+}
+
+// Clay keeps every answer in localStorage['clay-settings'] and puts it back in
+// the page next time; the key must not ride along.
+function forgetVoiceKey() {
+  try {
+    var saved = JSON.parse(localStorage.getItem('clay-settings'));
+    if (saved && saved.OpenAiKey !== undefined) {
+      delete saved.OpenAiKey;
+      localStorage.setItem('clay-settings', JSON.stringify(saved));
+    }
+  } catch (e) {
+    // nothing saved yet
+  }
+}
 
 // Runs inside the settings page (Clay serialises it), so it cannot use
 // anything from this file. The login page is told where to return to, so it can
@@ -164,6 +221,8 @@ function appearancePayload(settings, messageKeys) {
 module.exports = {
   config: config,
   pageScript: pageScript,
+  setVoiceKeySaved: setVoiceKeySaved,
+  forgetVoiceKey: forgetVoiceKey,
   parseLoginResponse: parseLoginResponse,
   appearancePayload: appearancePayload
 };

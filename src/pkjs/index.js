@@ -5,6 +5,7 @@ var watchEmoji = require('./pgjs/emoji');
 var draftSync = require('./pgjs/drafts');
 var Clay = require('@rebble/clay');
 var appearance = require('./config');
+var voice = require('./voice');
 
 var DEBUG_LOGS = false;
 var TELEGRAM_SETTINGS_PAGE_URL = 'https://tombolger.github.io/Pebblegram/pgjs/config.html';
@@ -66,6 +67,7 @@ var pendingQr = null;
 // The Appearance page. Events are routed by hand: the Telegram login page
 // shares the same settings button, and everything goes through sendToWatch().
 var clay = new Clay(appearance.config, appearance.pageScript, {autoHandleEvents: false});
+voice.init({keys: MessageKeys, send: sendToWatch, log: debugLog});
 var phonePrewarmStarted = false;
 var postFirstPaintStarted = false;
 var postFirstPaintTimer = null;
@@ -107,6 +109,8 @@ function openSettings() {
     watchToken: Pebble.getWatchToken(),
     userData: {loginUrl: settingsPageUrl()}
   };
+  appearance.setVoiceKeySaved(voice.enabled());
+  clay.config = appearance.config;
   Pebble.openURL(clay.generateUrl());
 }
 
@@ -2074,6 +2078,7 @@ Pebble.addEventListener('ready', function() {
   logLaunch('Pebble ready event');
   configureForPlatform();
   sendSavedAppearance();
+  voice.sendMode();
   if (pendingQr) {
     sendToWatch(pendingQr);
     pendingQr = null;
@@ -2091,6 +2096,12 @@ Pebble.addEventListener('appmessage', function(event) {
   var messageId = payloadValue(event.payload, 'MessageId');
   var editMessageId = payloadValue(event.payload, 'EditMessageId');
 
+  if (voice.handleCommand(command)) {
+    return;
+  }
+  if (command === 'send_message' || command === 'edit_message') {
+    text = voice.expand(text);
+  }
   if (command === 'wake') {
     wakePhoneBackend();
   } else if (command === 'start_qr') {
@@ -2151,7 +2162,10 @@ Pebble.addEventListener('webviewclosed', function(event) {
   var data = appearance.parseLoginResponse(event.response);
   if (!data) {
     try {
-      sendAppearance(clay.getSettings(event.response, false));
+      var settings = clay.getSettings(event.response, false);
+      voice.applySettings(settings);
+      appearance.forgetVoiceKey();
+      sendAppearance(settings);
     } catch (e) {
       debugLog('settings parse failed: ' + e.message);
     }

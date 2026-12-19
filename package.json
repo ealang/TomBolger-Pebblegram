@@ -67,7 +67,9 @@
       "TextSize",
       "TextBold",
       "ShowPhotos",
-      "BigEmoji"
+      "BigEmoji",
+      "OpenAiKey",
+      "OpenAiModel"
     ],
     "resources": {
       "media": [
