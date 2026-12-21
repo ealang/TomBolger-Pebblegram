@@ -1,259 +1,22 @@
-// Pebblegram voice: stream the watch mic to OpenAI. Only the prefix already
-// accepted by the watch when the user pressed Select may be sent to Telegram.
+// Pebblegram adapter: microphone transport is shared with the demo.
+var realtime = require('./realtime_transcription');
 var KEY_KEY = 'pebblegram.voice.openaiKey';
 var MODEL_KEY = 'pebblegram.voice.openaiModel';
 var DEFAULT_MODEL = 'gpt-live-transcribe';
-var SECRET_URL = 'https://api.openai.com/v1/realtime/client_secrets';
-var SOCKET_URL = 'wss://api.openai.com/v1/realtime?intent=transcription';
-var OPENAI_RATE = 24000;
-var BACKLOG_BYTES = 30 * OPENAI_RATE * 2;
-var TEXT_BYTES = 360;
-var TEXT_LIMIT = 4096; // UTF-16 units, conservative Telegram message limit.
-var current = null;
-var keys, sendToWatch;
-var log = function() {};
+var transport;
 
 function enabled() { return !!localStorage.getItem(KEY_KEY); }
+
 function model() {
   var saved = localStorage.getItem(MODEL_KEY);
-  // Existing installs may still have the old file-transcription default.
   return !saved || saved === 'gpt-4o-transcribe' ? DEFAULT_MODEL : saved;
 }
-function newRun(id) {
-  return {
-    id: id, socket: null, active: false, live: false, failed: false,
-    sampleRate: 16000, position: 0, last: 0,
-    backlog: [], backlogSize: 0, liveText: '', liveTimer: null,
-    chunks: [], chars: 0
-  };
-}
-function message(s, type, fields) {
-  if (s !== current || s.id === null) return;
-  var payload = {};
-  payload[keys.Type] = type;
-  payload[keys.VoiceSession] = s.id;
-  Object.keys(fields || {}).forEach(function(name) { payload[keys[name]] = fields[name]; });
-  sendToWatch(payload);
-}
-function close(s) {
-  clearTimeout(s.liveTimer);
-  var socket = s.socket;
-  s.socket = null;
-  if (socket) {
-    try { socket.close(); } catch (e) { /* already closed */ }
-  }
-}
-function fail(s, why) {
-  if (s !== current || s.failed) return;
-  s.failed = true;
-  s.error = why;
-  close(s);
-  message(s, 'voice_error', {Error: why});
-}
 
-function fit(text, limit) {
-  var bytes = 0, end = 0;
-  while (end < text.length) {
-    var code = text.charCodeAt(end);
-    var pair = code >= 0xD800 && code <= 0xDBFF && end + 1 < text.length;
-    var size = pair ? 4 : code < 0x80 ? 1 : code < 0x800 ? 2 : 3;
-    if (bytes + size > limit) break;
-    bytes += size;
-    end += pair ? 2 : 1;
-  }
-  return text.slice(0, end);
-}
-
-function flushLive(s) {
-  clearTimeout(s.liveTimer);
-  s.liveTimer = null;
-  if (s.id === null || s !== current || s.failed) return;
-  while (s.liveText) {
-    if (s.chars === TEXT_LIMIT) {
-      s.liveText = '';
-      return;
-    }
-    var piece = fit(s.liveText, TEXT_BYTES)
-      .slice(0, TEXT_LIMIT - s.chars).replace(/[\uD800-\uDBFF]$/, '');
-    if (!piece) {
-      // A surrogate pair cannot be split to fill a one-unit remainder.
-      s.chars = TEXT_LIMIT;
-      s.liveText = '';
-      return;
-    }
-    s.liveText = s.liveText.slice(piece.length);
-    s.chars += piece.length;
-    var index = s.chunks.length;
-    s.chunks.push(piece);
-    message(s, 'voice_delta', {Index: index, Text: piece});
-  }
-}
-function takeLive(id, count) {
-  var s = current;
-  if (!s || s.id !== id || s.failed || typeof count !== 'number' ||
-      count < 1 || count > s.chunks.length || count % 1 !== 0) return null;
-  // Never include a delta that was queued but hadn't reached the watch.
-  var text = s.chunks.slice(0, count).join('').trim();
-  close(s);
-  current = null;
-  return text || null;
-}
-
-function connect(s) {
-  var key = localStorage.getItem(KEY_KEY);
-  if (!key) return fail(s, 'Add an OpenAI API key in the Pebble app settings');
-  var xhr = new XMLHttpRequest();
-  xhr.open('POST', SECRET_URL);
-  xhr.setRequestHeader('Authorization', 'Bearer ' + key);
-  xhr.setRequestHeader('Content-Type', 'application/json');
-  xhr.timeout = 15000;
-  xhr.onload = function() {
-    if (s !== current || s.failed) return;
-    var data;
-    try { data = JSON.parse(xhr.responseText); } catch (e) { /* invalid response */ }
-    if (xhr.status >= 200 && xhr.status < 300 && data && data.value) return openSocket(s, data.value);
-    fail(s, xhr.status === 401 ? 'OpenAI did not accept the API key' : 'OpenAI session request failed (HTTP ' + xhr.status + ')');
-  };
-  xhr.onerror = function() {
-    fail(s, xhr._notAllowed ? 'Allow network access in the Pebble app' : 'Could not reach OpenAI');
-  };
-  xhr.ontimeout = function() { fail(s, 'OpenAI session request timed out'); };
-  xhr.send(JSON.stringify({
-    session: {type: 'transcription', audio: {input: {transcription: {model: model()}}}}
-  }));
-}
-function openSocket(s, secret) {
-  var ws;
-  try { ws = new WebSocket(SOCKET_URL, ['realtime', 'openai-insecure-api-key.' + secret]); }
-  catch (e) { return fail(s, 'Could not open the OpenAI connection'); }
-  s.socket = ws;
-  ws.onopen = function() {
-    if (s.socket !== ws) return;
-    ws.send(JSON.stringify({
-      type: 'session.update',
-      session: {type: 'transcription', audio: {input: {
-        format: {type: 'audio/pcm', rate: OPENAI_RATE},
-        transcription: {model: model()},
-        turn_detection: null
-      }}}
-    }));
-  };
-  ws.onmessage = function(e) {
-    if (s.socket !== ws) return;
-    var event;
-    try { event = JSON.parse(e.data); } catch (err) { return; }
-    var type = event.type;
-    if (type === 'session.updated' || type === 'transcription_session.updated') {
-      s.live = true;
-      s.backlog.forEach(function(bytes) { sendAudio(s, bytes); });
-      s.backlog = [];
-      s.backlogSize = 0;
-    } else if (type === 'conversation.item.input_audio_transcription.delta' && event.delta) {
-      s.liveText += event.delta;
-      if (!s.liveTimer) s.liveTimer = setTimeout(function() { flushLive(s); }, 100);
-    } else if (type === 'error' || type === 'conversation.item.input_audio_transcription.failed') {
-      log('voice: OpenAI error ' + ((event.error && event.error.code) || 'unknown'));
-      fail(s, 'OpenAI could not transcribe this recording');
-    }
-  };
-  ws.onclose = function() {
-    if (s.socket === ws) fail(s, 'The OpenAI connection closed');
-  };
-}
-
-function toBytes(data) {
-  if (data instanceof ArrayBuffer) return new Uint8Array(data);
-  if (data && data.buffer instanceof ArrayBuffer) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-  if (typeof data === 'string') {   // base64, as the Pebble app delivers it
-    var raw = atob(data), out = new Uint8Array(raw.length);
-    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
-    return out;
-  }
-  return new Uint8Array(0);
-}
-
-function base64(bytes) {
-  var raw = '';
-  for (var i = 0; i < bytes.length; i += 4096) {
-    raw += String.fromCharCode.apply(null, bytes.subarray(i, i + 4096));
-  }
-  return btoa(raw);
-}
-
-// pcm16le at the watch's rate to pcm16le at OpenAI's, by linear interpolation.
-// The position and the last sample carry over, so pieces join without a click.
-function resample(s, bytes) {
-  var count = bytes.length >> 1;
-  if (!count) return new Uint8Array(0);
-  function sample(i) {
-    if (i < 0) return s.last;
-    return (bytes[2 * i] | (bytes[2 * i + 1] << 8)) << 16 >> 16;
-  }
-  var step = s.sampleRate / OPENAI_RATE;
-  var out = new Uint8Array(2 * (Math.ceil((count - s.position) / step) + 1));
-  var n = 0;
-  var position = s.position;
-  while (position <= count - 1) {
-    var whole = Math.floor(position), part = position - whole;
-    var a = sample(whole);
-    var value = part > 0 ? Math.round(a + (sample(whole + 1) - a) * part) : a;
-    out[n++] = value & 0xff;
-    out[n++] = (value >> 8) & 0xff;
-    position += step;
-  }
-  s.position = position - count;
-  s.last = sample(count - 1);
-  return out.subarray(0, n);
-}
-
-function sendAudio(s, bytes) {
-  if (!bytes.length || !s.socket || s.failed) return;
-  s.socket.send(JSON.stringify({type: 'input_audio_buffer.append', audio: base64(bytes)}));
-}
-function onStreamStart(e) {
-  if (!current || current.failed) {
-    if (current) close(current);
-    current = newRun(null);
-  }
-  current.active = true;
-  current.sampleRate = (e && e.sampleRate) || 16000;
-}
-function onStreamData(e) {
-  var s = current;
-  if (!s || !s.active || s.failed) return;
-  var bytes = resample(s, toBytes(e && e.data));
-  if (!bytes.length) return;
-  if (s.live) return sendAudio(s, bytes);
-  s.backlog.push(bytes);
-  s.backlogSize += bytes.length;
-  // Don't silently drop audio if a connection never becomes ready.
-  if (s.backlogSize > BACKLOG_BYTES) fail(s, 'OpenAI took too long to start');
-}
-function onStreamStop() {
-  var s = current;
-  if (!s) return;
-  s.active = false;
-}
 function handleCommand(command, id) {
-  if (command === 'voice_begin') {
-    if (current && current.id === id) return true;
-    if (current && current.id === null) {
-      current.id = id;
-      if (current.failed) message(current, 'voice_error', {Error: current.error});
-      else connect(current);
-    } else {
-      if (current) close(current);
-      current = newRun(id);
-      connect(current);
-    }
-  } else if (command === 'voice_cancel') {
-    if (current && current.id === id) {
-      close(current);
-      current = null;
-    }
-  } else {
-    return false;
-  }
+  if (command === 'voice_begin') transport.begin(id);
+  else if (command === 'voice_finish') transport.stop(id);
+  else if (command === 'voice_cancel') transport.cancel(id);
+  else return false;
   return true;
 }
 
@@ -272,12 +35,27 @@ function applySettings(settings) {
 }
 
 function init(options) {
-  keys = options.keys;
-  sendToWatch = options.send;
-  log = options.log || log;
-  Pebble.addEventListener('audiostreamstart', onStreamStart);
-  Pebble.addEventListener('audiostream', onStreamData);
-  Pebble.addEventListener('audiostreamstop', onStreamStop);
+  var keys = options.keys;
+  transport = realtime.create({
+    key: function() { return localStorage.getItem(KEY_KEY); },
+    model: model,
+    chunkBytes: 360,
+    maxChars: 4096,
+    emit: function(id, type, text, index) {
+      var packet = {};
+      packet[keys.Type] = 'voice_' + type;
+      packet[keys.VoiceSession] = id;
+      if (type === 'error') packet[keys.Error] = text;
+      else if (type === 'final_done') packet[keys.Count] = index;
+      else {
+        packet[keys.Text] = text;
+        if (type === 'final_chunk') packet[keys.Index] = index;
+      }
+      options.send(packet);
+    }
+  });
+  transport.init();
 }
+
 module.exports = {init: init, enabled: enabled, handleCommand: handleCommand,
-  takeLive: takeLive, applySettings: applySettings};
+  takeFinal: function(id) { return transport.takeFinal(id); }, applySettings: applySettings};

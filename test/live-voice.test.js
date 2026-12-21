@@ -43,69 +43,61 @@ function mock(t) {
   return {events, requests, messages, keys, voice, connect};
 }
 
-test('Select sends only the live prefix acknowledged by the watch, without a final request', (t) => {
+test('only the finalized transcript is available to the Telegram send handler', (t) => {
   const w = mock(t);
   w.voice.handleCommand('voice_begin', 12);
   w.events.audiostreamstart({sampleRate: 16000});
   const ws = w.connect();
-  assert.equal(ws.sent[0].session.audio.input.format.rate, 24000);
   w.events.audiostream({data: new Uint8Array(3200)});
-  assert.ok(Buffer.from(ws.sent[1].audio, 'base64').length > 3200);
-  ws.receive({type: 'conversation.item.input_audio_transcription.delta', delta: 'Already shown'});
+  ws.receive({type: 'conversation.item.input_audio_transcription.delta', delta: 'Live guess'});
   t.mock.timers.tick(101);
-  ws.receive({type: 'conversation.item.input_audio_transcription.delta', delta: ' not yet displayed'});
-  t.mock.timers.tick(101);
-  assert.deepEqual(w.messages[0], {
-    [w.keys.Type]: 'voice_delta', [w.keys.VoiceSession]: 12,
-    [w.keys.Index]: 0, [w.keys.Text]: 'Already shown'
-  });
-  assert.equal(w.messages[1][w.keys.Index], 1);
-  assert.equal(w.voice.takeLive(13, 1), null);
-  assert.equal(w.voice.takeLive(12, 0), null);
-  assert.equal(w.voice.takeLive(12, 3), null);
+  assert.equal(w.messages[0][w.keys.Type], 'voice_delta');
+  assert.equal(w.voice.takeFinal(12), null);
+  w.voice.handleCommand('voice_finish', 12);
+  assert.equal(ws.sent.at(-1).type, 'input_audio_buffer.append');
+  w.events.audiostream({data: new Uint8Array(3200)});
   w.events.audiostreamstop();
-  assert.equal(w.voice.takeLive(12, 1), 'Already shown');
-  assert.equal(w.voice.takeLive(12, 1), null); // Retried send does not send twice.
-  assert.equal(ws.closed, true);
-  assert.ok(ws.sent.every((event) => event.type !== 'input_audio_buffer.commit'));
+  assert.equal(ws.sent.at(-1).type, 'input_audio_buffer.commit');
+  assert.equal(w.voice.takeFinal(12), null);
+  ws.receive({type: 'input_audio_buffer.committed', item_id: 'commit'});
+  ws.receive({type: 'conversation.item.input_audio_transcription.completed',
+    item_id: 'commit', transcript: 'Final words with the tail.'});
+  assert.deepEqual(w.messages.slice(1), [
+    {[w.keys.Type]: 'voice_final_chunk', [w.keys.VoiceSession]: 12,
+      [w.keys.Index]: 0, [w.keys.Text]: 'Final words with the tail.'},
+    {[w.keys.Type]: 'voice_final_done', [w.keys.VoiceSession]: 12, [w.keys.Count]: 1}
+  ]);
+  assert.equal(w.voice.takeFinal(13), null);
+  assert.equal(w.voice.takeFinal(12), 'Final words with the tail.');
+  assert.equal(w.voice.takeFinal(12), null);
 });
 
-test('audio can arrive first; cancelling closes the connection and discards late events', (t) => {
+test('cancel after pressing Select discards an in-flight final and never sends', (t) => {
   const w = mock(t);
-  w.events.audiostreamstart({});
-  w.events.audiostream({data: new Uint8Array(3200)});
-  assert.equal(w.requests.length, 0);
   w.voice.handleCommand('voice_begin', 24);
   const ws = w.connect();
-  assert.equal(ws.sent[1].type, 'input_audio_buffer.append');
+  w.events.audiostreamstart({});
+  w.events.audiostream({data: new Uint8Array(3200)});
+  w.events.audiostreamstop();
+  w.voice.handleCommand('voice_finish', 24);
   w.voice.handleCommand('voice_cancel', 24);
-  ws.receive({type: 'conversation.item.input_audio_transcription.delta', delta: 'discard'});
-  t.mock.timers.tick(101);
+  ws.receive({type: 'input_audio_buffer.committed', item_id: 'commit'});
+  ws.receive({type: 'conversation.item.input_audio_transcription.completed',
+    item_id: 'commit', transcript: 'Discarded'});
   assert.equal(ws.closed, true);
   assert.equal(w.messages.length, 0);
-  assert.equal(w.voice.takeLive(24, 1), null);
+  assert.equal(w.voice.takeFinal(24), null);
 });
 
-test('failed runs are not sendable', (t) => {
+test('no final result means an error, not fallback to interim text', (t) => {
   const w = mock(t);
   w.voice.handleCommand('voice_begin', 35);
   const ws = w.connect();
-  ws.receive({type: 'conversation.item.input_audio_transcription.delta', delta: 'Partial'});
-  t.mock.timers.tick(101);
-  ws.receive({type: 'error', error: {code: 'mock-error'}});
-  assert.equal(ws.closed, true);
+  w.events.audiostreamstart({});
+  w.events.audiostream({data: new Uint8Array(3200)});
+  w.voice.handleCommand('voice_finish', 35);
+  w.events.audiostreamstop();
+  t.mock.timers.tick(18001);
   assert.equal(w.messages.at(-1)[w.keys.Type], 'voice_error');
-  assert.equal(w.voice.takeLive(35, 1), null);
-});
-
-test('live text is bounded and chunks do not split Unicode characters', (t) => {
-  const w = mock(t);
-  w.voice.handleCommand('voice_begin', 46);
-  const ws = w.connect();
-  const text = 'a'.repeat(4095) + '🐕' + 'b';
-  ws.receive({type: 'conversation.item.input_audio_transcription.delta', delta: text});
-  t.mock.timers.tick(101);
-  assert.equal(w.messages.map((m) => m[w.keys.Text]).join(''), 'a'.repeat(4095));
-  assert.ok(w.messages.every((m) => Buffer.byteLength(m[w.keys.Text]) <= 360));
-  assert.equal(w.voice.takeLive(46, w.messages.length), 'a'.repeat(4095));
+  assert.equal(w.voice.takeFinal(35), null);
 });

@@ -5,6 +5,7 @@
 #define TRANSCRIPT_LIMIT (16 * 1024)
 #define PREVIEW_SIZE 1024
 #define ROUND_INSET 8
+#define FINISH_TIMEOUT_MS 24000
 
 static Window *s_window;
 static TextLayer *s_live_layer;
@@ -12,10 +13,15 @@ static RecordingText s_text;
 static size_t s_preview_start;
 static char s_preview[PREVIEW_SIZE];
 static char s_hint[120];
+static RecordingStop s_stop;
 static RecordingDone s_done;
+static AppTimer *s_finish_timer;
+static bool s_finishing;
+static size_t s_final_chunks;
+static void prv_finish(RecordingStatus status, const char *error);
 static void *s_context;
 
-bool recording_text_append(RecordingText *text, const char *delta) {
+static bool prv_text_append(RecordingText *text, const char *delta) {
   size_t add = strlen(delta);
   size_t need = text->length + add + 1;
   if (!add) return true;
@@ -72,8 +78,8 @@ void recording_screen_layout(void) {
   Layer *layer = text_layer_get_layer(s_live_layer);
   GRect frame = prv_live_frame();
   layer_set_frame(layer, frame);
-  if (!s_text.length) {
-    text_layer_set_text(s_live_layer, s_hint);
+  if (s_finishing || !s_text.length) {
+    text_layer_set_text(s_live_layer, s_finishing ? "Finishing..." : s_hint);
     return;
   }
 
@@ -99,8 +105,8 @@ void recording_screen_layout(void) {
 }
 
 void recording_screen_append(const char *delta) {
-  if (!s_window) return;
-  if (!recording_text_append(&s_text, delta)) {
+  if (!s_window || s_finishing) return;
+  if (!prv_text_append(&s_text, delta)) {
     recording_screen_finish(RecordingError, "Transcript is full.");
     return;
   }
@@ -113,8 +119,49 @@ void recording_screen_set_hint(const char *hint) {
   recording_screen_layout();
 }
 
+static void prv_finish_timeout(void *context) {
+  s_finish_timer = NULL;
+  prv_finish(RecordingError, "No final transcript received.");
+}
+
+void recording_screen_request_stop(void) {
+  if (!s_window || s_finishing) return;
+  s_finishing = true;
+  recording_screen_layout();
+  s_finish_timer = app_timer_register(FINISH_TIMEOUT_MS, prv_finish_timeout, NULL);
+  if (!s_finish_timer) {
+    prv_finish(RecordingError, "Could not wait for the transcript.");
+    return;
+  }
+  s_stop(s_context);
+}
+
+void recording_screen_final_chunk(size_t index, const char *text) {
+  if (!s_window || !s_finishing || index < s_final_chunks) return;
+  if (index != s_final_chunks || !text || !*text) {
+    prv_finish(RecordingError, "Final transcript incomplete.");
+    return;
+  }
+  if (!index) recording_text_clear(&s_text);  // Replace the live guess, don't append to it.
+  if (!prv_text_append(&s_text, text)) {
+    prv_finish(RecordingError, "Final transcript is too long.");
+    return;
+  }
+  s_final_chunks++;
+}
+
+void recording_screen_final_done(size_t count) {
+  if (!s_window || !s_finishing) return;
+  if (count != s_final_chunks) {
+    prv_finish(RecordingError, "Final transcript incomplete.");
+    return;
+  }
+  if (!count) recording_text_clear(&s_text);
+  prv_finish(RecordingSuccess, NULL);
+}
+
 static void prv_select(ClickRecognizerRef recognizer, void *context) {
-  recording_screen_finish(RecordingSuccess, NULL);
+  recording_screen_request_stop();
 }
 
 static void prv_back(ClickRecognizerRef recognizer, void *context) {
@@ -144,11 +191,14 @@ static void prv_unload(Window *window) {
   s_live_layer = NULL;
 }
 
-bool recording_screen_open(RecordingDone done, void *context) {
-  if (s_window || !done) return false;
+bool recording_screen_open(RecordingStop stop, RecordingDone done, void *context) {
+  if (s_window || !stop || !done) return false;
   s_window = window_create();
   if (!s_window) return false;
+  s_stop = stop;
   s_done = done;
+  s_finishing = false;
+  s_final_chunks = 0;
   s_context = context;
   s_preview_start = 0;
   s_hint[0] = '\0';
@@ -159,6 +209,10 @@ bool recording_screen_open(RecordingDone done, void *context) {
 }
 
 void recording_screen_destroy(void) {
+  if (s_finish_timer) {
+    app_timer_cancel(s_finish_timer);
+    s_finish_timer = NULL;
+  }
   if (s_window) {
     window_stack_remove(s_window, false);
     window_destroy(s_window);
@@ -167,7 +221,7 @@ void recording_screen_destroy(void) {
   recording_text_clear(&s_text);
 }
 
-void recording_screen_finish(RecordingStatus status, const char *error) {
+static void prv_finish(RecordingStatus status, const char *error) {
   if (!s_window) return;
   RecordingDone done = s_done;
   void *context = s_context;
@@ -176,4 +230,9 @@ void recording_screen_finish(RecordingStatus status, const char *error) {
   recording_screen_destroy();
   if (status == RecordingCancelled) recording_text_clear(&result.text);
   done(result, context);
+}
+
+
+void recording_screen_finish(RecordingStatus status, const char *error) {
+  if (status != RecordingSuccess) prv_finish(status, error);
 }

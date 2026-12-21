@@ -6296,8 +6296,8 @@ static void start_system_dictation(void) {
 
 // --- Long voice messages (prototype) ------------------------------------------
 //
-// Select submits the live text already shown; Back cancels. A mic failure or
-// recording limit must never be treated as a press of Select.
+// Select ends capture; the reusable screen waits for the finalized message
+// before permitting a send. Back and transport failures still cancel.
 
 #if VOICE_LONG_AVAILABLE
 #define VOICE_TICK_MS 250
@@ -6305,9 +6305,9 @@ static void start_system_dictation(void) {
 #define VOICE_MAX_MS (10 * 60 * 1000)
 #define VOICE_CMD_TRIES 25
 
-enum { VoiceCmdBegin, VoiceCmdSend, VoiceCmdCancel, VoiceCmdCount };
+enum { VoiceCmdBegin, VoiceCmdFinish, VoiceCmdSend, VoiceCmdCancel, VoiceCmdCount };
 
-static bool s_voice_recording;     // from opening the screen until Select, Back or a failure
+static bool s_voice_recording, s_voice_finishing;
 static bool s_voice_stream_on;
 static bool s_voice_start_pending; // the stream was not accepted; the tick asks again
 static bool s_voice_resume_pending;// a pop-up took the stream; it restarts when focus returns
@@ -6316,7 +6316,6 @@ static uint8_t s_voice_wait_ticks;  // ticks spent waiting for the stream to ope
 static uint32_t s_voice_elapsed_ms;
 static uint64_t s_voice_run_start_ms;
 static int32_t s_voice_session;
-static int32_t s_voice_chunks;
 static char s_voice_chat[MAX_ID], s_voice_reply[MAX_ID], s_voice_edit[MAX_ID];
 static uint8_t s_voice_cmd_pending;
 static uint8_t s_voice_cmd_tries;
@@ -6346,13 +6345,13 @@ static bool voice_send_command(int cmd) {
   DictionaryIterator *iter;
   if (app_message_outbox_begin(&iter) != APP_MSG_OK) return false;
   const char *command = cmd == VoiceCmdBegin ? "voice_begin" :
+                        cmd == VoiceCmdFinish ? "voice_finish" :
                         cmd == VoiceCmdCancel ? "voice_cancel" :
                         s_voice_edit[0] ? "voice_edit" : "voice_send";
   bool ok = dict_write_cstring(iter, MESSAGE_KEY_Command, command) == DICT_OK &&
             dict_write_int32(iter, MESSAGE_KEY_VoiceSession, s_voice_session) == DICT_OK;
   if (cmd == VoiceCmdSend) {
-    ok = ok && dict_write_cstring(iter, MESSAGE_KEY_ChatId, s_voice_chat) == DICT_OK &&
-         dict_write_int32(iter, MESSAGE_KEY_Count, s_voice_chunks) == DICT_OK;
+    ok = ok && dict_write_cstring(iter, MESSAGE_KEY_ChatId, s_voice_chat) == DICT_OK;
     if (s_voice_reply[0]) ok = ok && dict_write_cstring(iter, MESSAGE_KEY_ReplyTo, s_voice_reply) == DICT_OK;
     if (s_voice_edit[0]) ok = ok && dict_write_cstring(iter, MESSAGE_KEY_EditMessageId, s_voice_edit) == DICT_OK;
   }
@@ -6483,14 +6482,26 @@ static void voice_focus_changed(bool in_focus) {
   }
 }
 
+static void voice_stop_mic(void) {
+  if (!s_voice_recording) return;
+  s_voice_recording = false;
+  s_voice_stream_on = false;
+  cancel_timer(&s_voice_tick_timer);
+  mic_stream_to_phone_stop();
+  app_focus_service_unsubscribe();
+}
+
+static void voice_request_stop(void *context) {
+  voice_stop_mic();
+  s_voice_finishing = true;
+  voice_cmd_queue(VoiceCmdFinish);
+}
+
 static void voice_record_done(RecordingResult result, void *context) {
-  bool send = result.status == RecordingSuccess && result.text.length && s_voice_chunks;
-  if (s_voice_recording) {
-    s_voice_recording = false;
-    s_voice_stream_on = false;
-    cancel_timer(&s_voice_tick_timer);
-    mic_stream_to_phone_stop();
-    app_focus_service_unsubscribe();
+  bool send = result.status == RecordingSuccess && s_voice_finishing && result.text.length;
+  if (s_voice_recording || s_voice_finishing) {
+    voice_stop_mic();
+    s_voice_finishing = false;
     unobstructed_area_service_unsubscribe();
     if (send) show_status(s_voice_edit[0] ? "Editing..." : "Sending...");
     voice_cmd_queue(send ? VoiceCmdSend : VoiceCmdCancel);
@@ -6511,12 +6522,12 @@ static void voice_layout_changed(void *context) {
 }
 
 static void voice_record(void) {
-  if (s_voice_recording) return;
+  if (s_voice_recording || s_voice_finishing) return;
   if (s_voice_cmd_pending & (1 << VoiceCmdSend)) {
     show_status("Sending...");
     return;
   }
-  if (!recording_screen_open(voice_record_done, NULL)) {
+  if (!recording_screen_open(voice_request_stop, voice_record_done, NULL)) {
     show_status("Could not open recording");
     return;
   }
@@ -6533,7 +6544,6 @@ static void voice_record(void) {
   s_voice_start_tries = 0;
   s_voice_wait_ticks = 0;
   s_voice_elapsed_ms = 0;
-  s_voice_chunks = 0;
   copy_cstr(s_voice_chat, sizeof(s_voice_chat), s_current_chat_id);
   copy_cstr(s_voice_edit, sizeof(s_voice_edit), s_pending_edit_message_id);
   const char *reply = s_pending_send_as_reply && has_selected_message() ?
@@ -6555,20 +6565,19 @@ static void start_dictation(void) {
 }
 
 static void voice_phone_message(const char *type, DictionaryIterator *iter) {
-  if (!s_voice_recording || tuple_int(iter, MESSAGE_KEY_VoiceSession, 0) != s_voice_session) return;
+  if ((!s_voice_recording && !s_voice_finishing) ||
+      tuple_int(iter, MESSAGE_KEY_VoiceSession, 0) != s_voice_session) return;
   if (strcmp(type, "voice_error") == 0) {
     char *error = tuple_cstring(iter, MESSAGE_KEY_Error);
     voice_fail(error ? error : "Voice failed");
-  } else if (strcmp(type, "voice_delta") == 0) {
-    int index = tuple_int(iter, MESSAGE_KEY_Index, -1);
+  } else if (strcmp(type, "voice_delta") == 0 && s_voice_recording) {
     char *text = tuple_cstring(iter, MESSAGE_KEY_Text);
-    if (index >= 0 && index < s_voice_chunks) return; // AppMessage retry.
-    if (index != s_voice_chunks || !text || !*text) {
-      voice_fail("Live transcript interrupted. Nothing sent.");
-      return;
-    }
-    recording_screen_append(text);
-    if (s_voice_recording) s_voice_chunks++;
+    if (text) recording_screen_append(text);
+  } else if (strcmp(type, "voice_final_chunk") == 0 && s_voice_finishing) {
+    int index = tuple_int(iter, MESSAGE_KEY_Index, -1);
+    recording_screen_final_chunk((size_t)index, tuple_cstring(iter, MESSAGE_KEY_Text));
+  } else if (strcmp(type, "voice_final_done") == 0 && s_voice_finishing) {
+    recording_screen_final_done((size_t)tuple_int(iter, MESSAGE_KEY_Count, -1));
   }
 }
 

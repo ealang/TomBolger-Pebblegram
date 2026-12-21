@@ -2097,19 +2097,20 @@ Pebble.addEventListener('appmessage', function(event) {
   var editMessageId = payloadValue(event.payload, 'EditMessageId');
 
   var voiceSession = payloadValue(event.payload, 'VoiceSession');
-  if (command === 'voice_begin' || command === 'voice_cancel' || command === 'voice_send' || command === 'voice_edit') {
+  if (command === 'voice_begin' || command === 'voice_cancel' || command === 'voice_finish' || command === 'voice_send' || command === 'voice_edit') {
     pruneQueuedPayloads(function(payload) {
       var type = String(payloadType(payload));
       if (type.indexOf('voice_') !== 0) return false;
       return command === 'voice_begin' ? payload[MessageKeys.VoiceSession] !== voiceSession :
-        payload[MessageKeys.VoiceSession] === voiceSession;
+        payload[MessageKeys.VoiceSession] === voiceSession &&
+          (command !== 'voice_finish' || type === 'voice_delta');
     });
   }
   if (voice.handleCommand(command, voiceSession)) {
     return;
   }
   if (command === 'voice_send' || command === 'voice_edit') {
-    var transcript = voice.takeLive(voiceSession, payloadValue(event.payload, 'Count'));
+    var transcript = voice.takeFinal(voiceSession);
     if (!transcript) {
       status('Voice draft is no longer available');
     } else if (command === 'voice_edit') {
