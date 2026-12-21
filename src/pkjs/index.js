@@ -253,7 +253,7 @@ function payloadType(payload) {
 
 function isLowPriorityPayload(payload) {
   var type = payloadType(payload);
-  return type === 'status' || type === 'voice_delta' || isAvatarTransferPayload(payload);
+  return type === 'status' || isAvatarTransferPayload(payload);
 }
 
 function trimSendQueueFor(payload) {
@@ -2097,20 +2097,19 @@ Pebble.addEventListener('appmessage', function(event) {
   var editMessageId = payloadValue(event.payload, 'EditMessageId');
 
   var voiceSession = payloadValue(event.payload, 'VoiceSession');
-  if (command === 'voice_begin' || command === 'voice_cancel' || command === 'voice_finish') {
+  if (command === 'voice_begin' || command === 'voice_cancel' || command === 'voice_send' || command === 'voice_edit') {
     pruneQueuedPayloads(function(payload) {
       var type = String(payloadType(payload));
       if (type.indexOf('voice_') !== 0) return false;
       return command === 'voice_begin' ? payload[MessageKeys.VoiceSession] !== voiceSession :
-        payload[MessageKeys.VoiceSession] === voiceSession &&
-          (command === 'voice_cancel' || type === 'voice_delta');
+        payload[MessageKeys.VoiceSession] === voiceSession;
     });
   }
   if (voice.handleCommand(command, voiceSession)) {
     return;
   }
   if (command === 'voice_send' || command === 'voice_edit') {
-    var transcript = voice.takeFinal(voiceSession);
+    var transcript = voice.takeLive(voiceSession, payloadValue(event.payload, 'Count'));
     if (!transcript) {
       status('Voice draft is no longer available');
     } else if (command === 'voice_edit') {

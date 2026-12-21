@@ -309,16 +309,13 @@ typedef enum {
   ActionMenuChat,
   ActionMenuCanned,
   ActionMenuConfirm,
-  ActionMenuReply,
   ActionMenuReactionGrid,
   ActionMenuEmojiReplyGrid,
   ActionMenuFullText
 } ActionMenuMode;
 
 typedef enum {
-  ActionItemCompose,
   ActionItemCanned,
-  ActionItemReply,
   ActionItemReplyDictate,
   ActionItemReplyCanned,
   ActionItemReplyEmoji,
@@ -336,8 +333,6 @@ typedef enum {
   ActionItemGoBack,
   ActionItemConfirmSend,
   ActionItemConfirmCancel,
-  ActionItemKeyboard,
-  ActionItemReplyKeyboard,
   ActionItemEditKeyboard
 } ActionItem;
 
@@ -635,7 +630,6 @@ static void reset_touch_keyboard(void);
 static void close_touch_keyboard(void);
 static void open_touch_keyboard(KeyboardMode mode, const char *target_id, const char *initial_text);
 static void touch_keyboard_send_result(bool ok);
-static bool touch_keyboard_has_draft(void);
 static void touch_keyboard_draft_received(DictionaryIterator *iter);
 static int find_message_index_by_id(const char *id);
 static void remove_message_at(int index);
@@ -3485,10 +3479,6 @@ static void kb_mark_pending_failed(void) {
 }
 
 // Called from the inbox for "sent" / "error" replies.
-static bool touch_keyboard_has_draft(void) {
-  return s_kb_draft[0] != '\0';
-}
-
 static void touch_keyboard_send_result(bool ok) {
   if (!s_kb_awaiting_send) {
     return;
@@ -3612,10 +3602,6 @@ static void open_touch_keyboard(KeyboardMode mode, const char *target_id, const 
 }
 
 static void touch_keyboard_send_result(bool ok) {
-}
-
-static bool touch_keyboard_has_draft(void) {
-  return false;
 }
 
 static void touch_keyboard_draft_received(DictionaryIterator *iter) {
@@ -3867,9 +3853,8 @@ static void draw_compose_bar(GContext *ctx, GRect compose, bool selected) {
     graphics_draw_round_rect(ctx, field, r);
     graphics_context_set_stroke_width(ctx, 1);
   }
-  bool draft = touch_keyboard_has_draft();
-  graphics_context_set_text_color(ctx, draft ? TG_TEXT : TG_SUBTEXT);
-  graphics_draw_text(ctx, draft ? "Continue draft" : "Message", font_18(),
+  graphics_context_set_text_color(ctx, TG_SUBTEXT);
+  graphics_draw_text(ctx, "Voice message", font_18(),
                      GRect(field.origin.x + 12, field.origin.y + (compose.size.h - 24) / 2, field.size.w - 16, 22),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
   GPoint mc = GPoint(mic.origin.x + mic.size.w / 2, mic.origin.y + mic.size.h / 2);
@@ -5830,9 +5815,7 @@ static void close_action_window(void) {
 static int action_item_count(void) {
   switch (s_action_mode) {
     case ActionMenuMain:
-      if (!has_selected_message()) {
-        return 4 + (keyboard_is_supported() ? 1 : 0);
-      }
+      if (!has_selected_message()) return 0;
       return 4 +
              (s_messages[s_selected_message].outgoing ? (keyboard_is_supported() ? 2 : 1) : 0) +
              (selected_message_has_context() ? 1 : 0) +
@@ -5843,8 +5826,6 @@ static int action_item_count(void) {
       return canned_reply_count();
     case ActionMenuConfirm:
       return 2;
-    case ActionMenuReply:
-      return 3 + (keyboard_is_supported() ? 1 : 0);
     case ActionMenuReactionGrid:
       return reaction_grid_count();
     case ActionMenuEmojiReplyGrid:
@@ -6026,38 +6007,12 @@ static ActionMenuLevel *native_create_reaction_level(void) {
   return level;
 }
 
-static ActionMenuLevel *native_create_reply_level(void) {
-  ActionMenuLevel *level = action_menu_level_create(keyboard_is_supported() ? 4 : 3);
-  if (!level) {
-    return NULL;
-  }
-  native_add_action(level, "Dictate Reply", ActionItemReplyDictate, -1);
-  native_add_child(level, native_create_canned_level(true), "Canned Message");
-  native_add_child(level, native_create_emoji_level(true), "Emoji");
-  if (keyboard_is_supported()) {
-    native_add_action(level, "Type Reply", ActionItemReplyKeyboard, -1);
-  }
-  return level;
-}
-
 static ActionMenuLevel *native_build_main_level(void) {
-  ActionMenuLevel *level = action_menu_level_create((uint16_t)PG_MAX(1, action_item_count()));
-  if (!level) {
-    return NULL;
-  }
+  if (!has_selected_message()) return NULL;
+  ActionMenuLevel *level = action_menu_level_create((uint16_t)action_item_count());
+  if (!level) return NULL;
 
-  if (!has_selected_message()) {
-    native_add_action(level, "Voice", ActionItemCompose, -1);
-    native_add_child(level, native_create_canned_level(false), "Canned Message");
-    native_add_child(level, native_create_emoji_level(false), "Emoji");
-    if (keyboard_is_supported()) {
-      native_add_action(level, "Keyboard", ActionItemKeyboard, -1);
-    }
-    native_add_action(level, "Go to Bottom", ActionItemGoToBottom, -1);
-    return level;
-  }
-
-  native_add_child(level, native_create_reply_level(), "Reply");
+  native_add_action(level, "Reply", ActionItemReplyDictate, -1);
   native_add_child(level, native_create_reaction_level(), "React");
   if (selected_message_has_context()) {
     native_add_action(level, selected_message_context_is_forward() ? "View Forward" : "View Quote",
@@ -6113,8 +6068,6 @@ static ActionMenuLevel *native_build_action_level(ActionMenuMode mode) {
       return native_create_canned_level(s_pending_send_as_reply);
     case ActionMenuConfirm:
       return native_build_confirm_level();
-    case ActionMenuReply:
-      return native_create_reply_level();
     case ActionMenuReactionGrid:
       return native_create_reaction_level();
     case ActionMenuEmojiReplyGrid:
@@ -6201,29 +6154,12 @@ static void native_action_perform(ActionMenu *action_menu, const ActionMenuItem 
   int index = native_action_data_index(data);
 
   switch (item) {
-    case ActionItemKeyboard:
-      s_native_deferred_keyboard = KeyboardModeCompose;
-      s_native_deferred_keyboard_target[0] = '\0';
-      break;
-    case ActionItemReplyKeyboard:
-      if (has_selected_message()) {
-        s_native_deferred_keyboard = KeyboardModeReply;
-        copy_cstr(s_native_deferred_keyboard_target, sizeof(s_native_deferred_keyboard_target),
-                  s_messages[s_selected_message].id);
-      }
-      break;
     case ActionItemEditKeyboard:
       if (has_selected_message() && s_messages[s_selected_message].outgoing) {
         s_native_deferred_keyboard = KeyboardModeEdit;
         copy_cstr(s_native_deferred_keyboard_target, sizeof(s_native_deferred_keyboard_target),
                   s_messages[s_selected_message].id);
       }
-      break;
-    case ActionItemCompose:
-      s_pending_edit_message_id[0] = '\0';
-      s_pending_chat_command[0] = '\0';
-      s_pending_send_as_reply = false;
-      s_native_deferred_dictation = true;
       break;
     case ActionItemCanned:
     case ActionItemReplyCanned:
@@ -6234,9 +6170,6 @@ static void native_action_perform(ActionMenu *action_menu, const ActionMenuItem 
         copy_cstr(s_pending_text, MAX_TEXT, s_canned[index]);
         native_defer_action_mode(ActionMenuConfirm);
       }
-      break;
-    case ActionItemReply:
-      native_defer_action_mode(ActionMenuReply);
       break;
     case ActionItemReplyDictate:
       s_pending_edit_message_id[0] = '\0';
@@ -6393,9 +6326,9 @@ static void show_action_window(ActionMenuMode mode) {
 static void dictation_callback(DictationSession *session, DictationSessionStatus status,
                                char *transcription, void *context) {
   if (status == DictationSessionStatusSuccess && transcription) {
-    copy_cstr(s_pending_text, MAX_TEXT, transcription);
-    s_pending_chat_command[0] = '\0';
-    show_action_window(ActionMenuConfirm);
+    if (s_pending_edit_message_id[0]) edit_selected_message(transcription);
+    else send_text_message(transcription, s_pending_send_as_reply);
+    s_pending_send_as_reply = false;
   } else {
     show_status("Dictation failed");
   }
@@ -6411,25 +6344,17 @@ static void start_system_dictation(void) {
 
 // --- Long voice messages (prototype) ------------------------------------------
 //
-// The reusable Recording window shows phone-side Realtime deltas. Pebblegram
-// owns mic/AppMessage, and only offers Send once the final draft is reviewed.
+// Select submits the live text already shown; Back cancels. A mic failure or
+// recording limit must never be treated as a press of Select.
 
 #if VOICE_LONG_AVAILABLE
 #define VOICE_TICK_MS 250
 #define VOICE_START_TRIES 40             // about 10 s of asking for the stream
 #define VOICE_MAX_MS (10 * 60 * 1000)
-#define VOICE_TRANSCRIBE_TIMEOUT_MS 24000
 #define VOICE_CMD_TRIES 25
 
-typedef enum { VoiceTranscribing, VoiceReview, VoiceFailed } VoiceState;
-enum { VoiceCmdBegin, VoiceCmdFinish, VoiceCmdCancel, VoiceCmdCount };
-static const char *const VOICE_COMMANDS[VoiceCmdCount] = {
-  "voice_begin", "voice_finish", "voice_cancel"
-};
+enum { VoiceCmdBegin, VoiceCmdSend, VoiceCmdCancel, VoiceCmdCount };
 
-static Window *s_voice_window;
-static Layer *s_voice_layer;
-static VoiceState s_voice_state;
 static bool s_voice_recording;     // from opening the screen until Select, Back or a failure
 static bool s_voice_stream_on;
 static bool s_voice_start_pending; // the stream was not accepted; the tick asks again
@@ -6438,19 +6363,14 @@ static uint8_t s_voice_start_tries;
 static uint8_t s_voice_wait_ticks;  // ticks spent waiting for the stream to open
 static uint32_t s_voice_elapsed_ms;
 static uint64_t s_voice_run_start_ms;
-static int16_t s_voice_review_scroll;
-static int16_t s_voice_review_max_scroll;
 static int32_t s_voice_session;
-static int s_voice_final_chunks;
-static RecordingText s_voice_text;
+static int32_t s_voice_chunks;
+static char s_voice_chat[MAX_ID], s_voice_reply[MAX_ID], s_voice_edit[MAX_ID];
 static uint8_t s_voice_cmd_pending;
 static uint8_t s_voice_cmd_tries;
 static AppTimer *s_voice_tick_timer;
 static AppTimer *s_voice_cmd_timer;
-static AppTimer *s_voice_transcribe_timer;
-static char s_voice_error[96];
 
-static void voice_finish(void);
 static void voice_record(void);
 
 static bool voice_stream_available(void) {
@@ -6470,14 +6390,20 @@ static uint32_t voice_elapsed_ms(void) {
          (s_voice_stream_on ? (uint32_t)(voice_now_ms() - s_voice_run_start_ms) : 0);
 }
 
-static bool voice_send_command(const char *command, const char *chat, const char *reply, const char *edit) {
+static bool voice_send_command(int cmd) {
   DictionaryIterator *iter;
   if (app_message_outbox_begin(&iter) != APP_MSG_OK) return false;
+  const char *command = cmd == VoiceCmdBegin ? "voice_begin" :
+                        cmd == VoiceCmdCancel ? "voice_cancel" :
+                        s_voice_edit[0] ? "voice_edit" : "voice_send";
   bool ok = dict_write_cstring(iter, MESSAGE_KEY_Command, command) == DICT_OK &&
             dict_write_int32(iter, MESSAGE_KEY_VoiceSession, s_voice_session) == DICT_OK;
-  if (chat) ok = ok && dict_write_cstring(iter, MESSAGE_KEY_ChatId, chat) == DICT_OK;
-  if (reply) ok = ok && dict_write_cstring(iter, MESSAGE_KEY_ReplyTo, reply) == DICT_OK;
-  if (edit) ok = ok && dict_write_cstring(iter, MESSAGE_KEY_EditMessageId, edit) == DICT_OK;
+  if (cmd == VoiceCmdSend) {
+    ok = ok && dict_write_cstring(iter, MESSAGE_KEY_ChatId, s_voice_chat) == DICT_OK &&
+         dict_write_int32(iter, MESSAGE_KEY_Count, s_voice_chunks) == DICT_OK;
+    if (s_voice_reply[0]) ok = ok && dict_write_cstring(iter, MESSAGE_KEY_ReplyTo, s_voice_reply) == DICT_OK;
+    if (s_voice_edit[0]) ok = ok && dict_write_cstring(iter, MESSAGE_KEY_EditMessageId, s_voice_edit) == DICT_OK;
+  }
   return ok && app_message_outbox_send() == APP_MSG_OK;
 }
 
@@ -6488,8 +6414,9 @@ static void voice_cmd_flush(void *data) {
     if (!(s_voice_cmd_pending & (1 << cmd))) {
       continue;
     }
-    if (!voice_send_command(VOICE_COMMANDS[cmd], NULL, NULL, NULL)) {
+    if (!voice_send_command(cmd)) {
       if (++s_voice_cmd_tries >= VOICE_CMD_TRIES) {
+        if (cmd == VoiceCmdSend) show_status("Voice message not sent");
         s_voice_cmd_pending = 0;
         return;
       }
@@ -6512,28 +6439,8 @@ static void voice_cmd_queue(int cmd) {
   }
 }
 
-static void voice_mark_dirty(void) {
-  if (s_voice_layer) {
-    layer_mark_dirty(s_voice_layer);
-  }
-}
-
-static void voice_close(void) {
-  if (s_voice_window) {
-    window_stack_remove(s_voice_window, false);
-  }
-}
-
 static void voice_fail(const char *why) {
-  if (s_voice_recording) {
-    recording_screen_finish(RecordingError, why);
-    return;
-  }
-  cancel_timer(&s_voice_transcribe_timer);
-  copy_cstr(s_voice_error, sizeof(s_voice_error), why);
-  s_voice_state = VoiceFailed;
-  vibes_double_pulse();
-  voice_mark_dirty();
+  recording_screen_finish(RecordingError, why);
 }
 
 #define VOICE_REFUSED "The phone refused the microphone. Allow it for this app in the Pebble app"
@@ -6571,8 +6478,7 @@ static void voice_stream_stopped(MicStreamStopReason reason, void *context) {
     voice_fail(VOICE_REFUSED);
     return;
   }
-  // The phone or the firmware ended it; what was heard so far is the message.
-  voice_finish();
+  voice_fail("Microphone stopped. Nothing sent.");
 }
 
 static void voice_stream_start(void) {
@@ -6590,11 +6496,7 @@ static void voice_stream_start(void) {
     s_voice_start_pending = true;
     return;
   }
-  if (s_voice_elapsed_ms > 0) {
-    voice_finish();
-  } else {
-    voice_fail(VOICE_REFUSED);
-  }
+  voice_fail(s_voice_elapsed_ms ? "Microphone stopped. Nothing sent." : VOICE_REFUSED);
 }
 
 static void voice_tick(void *data) {
@@ -6612,17 +6514,11 @@ static void voice_tick(void *data) {
     s_voice_wait_ticks = 0;
   } else if (++s_voice_wait_ticks >= VOICE_START_TRIES + 8) {
     // Asked for, never refused, never opened.
-    mic_stream_to_phone_stop();
-    if (s_voice_elapsed_ms > 0) {
-      voice_finish();
-    } else {
-      voice_fail("The microphone stream did not start. Is the phone connected?");
-    }
+    voice_fail("The microphone stream did not start. Is the phone connected?");
     return;
   }
   if (voice_elapsed_ms() >= VOICE_MAX_MS) {
-    vibes_double_pulse();
-    voice_finish();
+    voice_fail("Recording limit reached. Nothing sent.");
     return;
   }
   s_voice_tick_timer = app_timer_register(VOICE_TICK_MS, voice_tick, NULL);
@@ -6635,155 +6531,8 @@ static void voice_focus_changed(bool in_focus) {
   }
 }
 
-static void voice_transcribe_timeout(void *data) {
-  s_voice_transcribe_timer = NULL;
-  voice_fail("No transcript from the phone");
-}
-
-static void voice_await_transcript(void) {
-  cancel_timer(&s_voice_transcribe_timer);
-  s_voice_transcribe_timer =
-      app_timer_register(VOICE_TRANSCRIBE_TIMEOUT_MS, voice_transcribe_timeout, NULL);
-  s_voice_state = VoiceTranscribing;
-  voice_mark_dirty();
-}
-
-static void voice_finish(void) {
-  recording_screen_finish(RecordingSuccess, NULL);
-}
-
-#define VOICE_REVIEW_STEP 54
-
-// The transcript, to read before it is sent: Up and Down scroll it, Select
-// sends, Back drops it.
-static void voice_review_draw(GContext *ctx, GRect bounds) {
-  int16_t w = bounds.size.w;
-  int16_t inset = PBL_IF_ROUND_ELSE(w / 7, 8);
-  int16_t top = PBL_IF_ROUND_ELSE(26, 4);
-  int16_t footer = PBL_IF_ROUND_ELSE(46, 24);
-  GRect view = GRect(inset, top, w - 2 * inset, bounds.size.h - top - footer);
-  GSize size = graphics_text_layout_get_content_size(
-      s_voice_text.data, font_18(), GRect(0, 0, view.size.w, 16000),
-      GTextOverflowModeWordWrap, GTextAlignmentLeft);
-  int16_t max_scroll = size.h + 6 > view.size.h ? size.h + 6 - view.size.h : 0;
-  s_voice_review_max_scroll = max_scroll;
-  if (s_voice_review_scroll > max_scroll) {
-    s_voice_review_scroll = max_scroll;
-  }
-  graphics_draw_text(ctx, s_voice_text.data, font_18(),
-                     GRect(view.origin.x, view.origin.y - s_voice_review_scroll, view.size.w, size.h + 8),
-                     GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
-  // The text is drawn past the view while scrolled; cover what sticks out.
-  graphics_context_set_fill_color(ctx, TG_LIST_BG);
-  graphics_fill_rect(ctx, GRect(0, 0, w, top), 0, GCornerNone);
-  graphics_fill_rect(ctx, GRect(0, bounds.size.h - footer, w, footer), 0, GCornerNone);
-  graphics_context_set_stroke_color(ctx, TG_TEXT);
-  graphics_draw_line(ctx, GPoint(inset, bounds.size.h - footer),
-                     GPoint(w - inset, bounds.size.h - footer));
-  graphics_draw_text(ctx, "Select: send   Back: cancel", font_14(),
-                     GRect(0, bounds.size.h - footer + 1, w, 18),
-                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-}
-
-static void voice_layer_update_proc(Layer *layer, GContext *ctx) {
-  GRect bounds = layer_get_bounds(layer);
-  int16_t w = bounds.size.w;
-  int16_t y = bounds.size.h / 2 - 76;
-  graphics_context_set_fill_color(ctx, TG_LIST_BG);
-  graphics_fill_rect(ctx, bounds, 0, GCornerNone);
-  graphics_context_set_text_color(ctx, TG_TEXT);
-  if (s_voice_state == VoiceReview) {
-    voice_review_draw(ctx, bounds);
-    return;
-  }
-
-  const bool failed = s_voice_state == VoiceFailed;
-  const char *title = failed ? "Voice failed" : "Finishing transcript...";
-  graphics_draw_text(ctx, title, font_18(), GRect(0, y, w, 30),
-                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-  if (failed) {
-    int16_t inset = w / 8;
-    graphics_draw_text(ctx, s_voice_error, font_18(), GRect(inset, y + 34, w - 2 * inset, 88),
-                       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-  }
-  graphics_draw_text(ctx, failed ? "Select: try again   Back: cancel" : "Back: cancel",
-                     font_14(), GRect(0, y + 124, w, 18),
-                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-}
-
-static void voice_select_click_handler(ClickRecognizerRef recognizer, void *context) {
-  if (s_voice_state == VoiceReview) {
-    const char *edit = s_pending_edit_message_id[0] ? s_pending_edit_message_id : NULL;
-    const char *reply = s_pending_send_as_reply && has_selected_message() ?
-                        s_messages[s_selected_message].id : NULL;
-    if (!voice_send_command(edit ? "voice_edit" : "voice_send", s_current_chat_id, reply, edit)) {
-      vibes_double_pulse();
-      return; // Bridge was busy; leave the draft available to retry.
-    }
-    show_status(edit ? "Editing..." : "Sending...");
-    s_pending_edit_message_id[0] = '\0';
-    s_pending_send_as_reply = false;
-    voice_close();
-  } else if (s_voice_state == VoiceFailed) {
-    voice_close();
-    voice_record();
-  }
-}
-
-static void voice_back_click_handler(ClickRecognizerRef recognizer, void *context) {
-  s_pending_edit_message_id[0] = '\0';
-  s_pending_send_as_reply = false;
-  voice_cmd_queue(VoiceCmdCancel);
-  window_stack_pop(true);
-}
-
-static void voice_scroll_click_handler(ClickRecognizerRef recognizer, void *context) {
-  if (s_voice_state != VoiceReview) {
-    return;
-  }
-  int16_t to = s_voice_review_scroll +
-      (click_recognizer_get_button_id(recognizer) == BUTTON_ID_UP ? -VOICE_REVIEW_STEP : VOICE_REVIEW_STEP);
-  s_voice_review_scroll = to < 0 ? 0 : PG_MIN(to, s_voice_review_max_scroll);
-  voice_mark_dirty();
-}
-
-static void voice_click_config_provider(void *context) {
-  window_single_click_subscribe(BUTTON_ID_SELECT, voice_select_click_handler);
-  window_single_click_subscribe(BUTTON_ID_BACK, voice_back_click_handler);
-  window_single_repeating_click_subscribe(BUTTON_ID_UP, 120, voice_scroll_click_handler);
-  window_single_repeating_click_subscribe(BUTTON_ID_DOWN, 120, voice_scroll_click_handler);
-}
-
-static void voice_window_load(Window *window) {
-  Layer *window_layer = window_get_root_layer(window);
-  s_voice_layer = layer_create(layer_get_bounds(window_layer));
-  layer_set_update_proc(s_voice_layer, voice_layer_update_proc);
-  layer_add_child(window_layer, s_voice_layer);
-}
-
-static void voice_window_unload(Window *window) {
-  cancel_timer(&s_voice_transcribe_timer);
-  recording_text_clear(&s_voice_text);
-  if (s_voice_layer) {
-    layer_destroy(s_voice_layer);
-    s_voice_layer = NULL;
-  }
-  window_destroy(window);
-  if (s_voice_window == window) {
-    s_voice_window = NULL;
-  }
-}
-
-static void voice_open_status(void) {
-  s_voice_window = window_create();
-  window_set_click_config_provider(s_voice_window, voice_click_config_provider);
-  window_set_window_handlers(s_voice_window, (WindowHandlers){
-    .load = voice_window_load, .unload = voice_window_unload,
-  });
-  window_stack_push(s_voice_window, true);
-}
-
 static void voice_record_done(RecordingResult result, void *context) {
+  bool send = result.status == RecordingSuccess && result.text.length && s_voice_chunks;
   if (s_voice_recording) {
     s_voice_recording = false;
     s_voice_stream_on = false;
@@ -6791,20 +6540,18 @@ static void voice_record_done(RecordingResult result, void *context) {
     mic_stream_to_phone_stop();
     app_focus_service_unsubscribe();
     unobstructed_area_service_unsubscribe();
-    voice_cmd_queue(result.status == RecordingSuccess ? VoiceCmdFinish : VoiceCmdCancel);
+    if (send) show_status(s_voice_edit[0] ? "Editing..." : "Sending...");
+    voice_cmd_queue(send ? VoiceCmdSend : VoiceCmdCancel);
   }
-  recording_text_clear(&result.text); // The phone supplies a canonical final transcript.
-  if (result.status == RecordingCancelled) {
-    s_pending_edit_message_id[0] = '\0';
-    s_pending_send_as_reply = false;
-    return;
+  recording_text_clear(&result.text);
+  s_pending_edit_message_id[0] = '\0';
+  s_pending_send_as_reply = false;
+  if (result.status == RecordingError) {
+    vibes_double_pulse();
+    show_status(result.error ? result.error : "Voice failed");
+  } else if (result.status == RecordingSuccess && !send) {
+    show_status("Nothing to send");
   }
-  if (result.status == RecordingSuccess) {
-    voice_await_transcript();
-  } else {
-    voice_fail(result.error ? result.error : "Voice failed");
-  }
-  voice_open_status();
 }
 
 static void voice_layout_changed(void *context) {
@@ -6812,7 +6559,11 @@ static void voice_layout_changed(void *context) {
 }
 
 static void voice_record(void) {
-  if (s_voice_recording || s_voice_window) return;
+  if (s_voice_recording) return;
+  if (s_voice_cmd_pending & (1 << VoiceCmdSend)) {
+    show_status("Sending...");
+    return;
+  }
   if (!recording_screen_open(voice_record_done, NULL)) {
     show_status("Could not open recording");
     return;
@@ -6830,8 +6581,12 @@ static void voice_record(void) {
   s_voice_start_tries = 0;
   s_voice_wait_ticks = 0;
   s_voice_elapsed_ms = 0;
-  s_voice_final_chunks = 0;
-  s_voice_review_scroll = s_voice_review_max_scroll = 0;
+  s_voice_chunks = 0;
+  copy_cstr(s_voice_chat, sizeof(s_voice_chat), s_current_chat_id);
+  copy_cstr(s_voice_edit, sizeof(s_voice_edit), s_pending_edit_message_id);
+  const char *reply = s_pending_send_as_reply && has_selected_message() ?
+                      s_messages[s_selected_message].id : "";
+  copy_cstr(s_voice_reply, sizeof(s_voice_reply), reply);
   s_voice_cmd_pending = 0;
   cancel_timer(&s_voice_cmd_timer);
   app_focus_service_subscribe(voice_focus_changed);
@@ -6848,37 +6603,20 @@ static void start_dictation(void) {
 }
 
 static void voice_phone_message(const char *type, DictionaryIterator *iter) {
-  if (tuple_int(iter, MESSAGE_KEY_VoiceSession, 0) != s_voice_session) return;
-  if (strcmp(type, "voice_error") == 0 && (s_voice_recording ||
-      (s_voice_window && s_voice_state == VoiceTranscribing))) {
+  if (!s_voice_recording || tuple_int(iter, MESSAGE_KEY_VoiceSession, 0) != s_voice_session) return;
+  if (strcmp(type, "voice_error") == 0) {
     char *error = tuple_cstring(iter, MESSAGE_KEY_Error);
     voice_fail(error ? error : "Voice failed");
-    return;
-  }
-  if (strcmp(type, "voice_delta") == 0 && s_voice_recording) {
-    char *text = tuple_cstring(iter, MESSAGE_KEY_Text);
-    if (text) recording_screen_append(text);
-    return;
-  }
-  if (!s_voice_window || s_voice_state != VoiceTranscribing) return;
-  if (strcmp(type, "voice_final_chunk") == 0) {
+  } else if (strcmp(type, "voice_delta") == 0) {
     int index = tuple_int(iter, MESSAGE_KEY_Index, -1);
     char *text = tuple_cstring(iter, MESSAGE_KEY_Text);
-    if (index >= 0 && index < s_voice_final_chunks) return; // AppMessage retry.
-    if (index != s_voice_final_chunks || !text || !recording_text_append(&s_voice_text, text)) {
-      voice_fail("Final transcript incomplete. Try again.");
+    if (index >= 0 && index < s_voice_chunks) return; // AppMessage retry.
+    if (index != s_voice_chunks || !text || !*text) {
+      voice_fail("Live transcript interrupted. Nothing sent.");
       return;
     }
-    s_voice_final_chunks++;
-  } else if (strcmp(type, "voice_final_done") == 0) {
-    if (!s_voice_text.length || tuple_int(iter, MESSAGE_KEY_Count, 0) != s_voice_final_chunks) {
-      voice_fail("Final transcript incomplete. Try again.");
-      return;
-    }
-    cancel_timer(&s_voice_transcribe_timer);
-    s_voice_state = VoiceReview;
-    vibes_short_pulse();
-    voice_mark_dirty();
+    recording_screen_append(text);
+    if (s_voice_recording) s_voice_chunks++;
   }
 }
 
@@ -6937,7 +6675,7 @@ static void action_back_click_handler(ClickRecognizerRef recognizer, void *conte
     return;
   }
   if (s_action_mode == ActionMenuCanned || s_action_mode == ActionMenuConfirm ||
-      s_action_mode == ActionMenuReply || s_action_mode == ActionMenuReactionGrid ||
+      s_action_mode == ActionMenuReactionGrid ||
       s_action_mode == ActionMenuEmojiReplyGrid || s_action_mode == ActionMenuFullText) {
     if (s_action_mode == ActionMenuFullText) {
       free_full_text_body();
@@ -6956,9 +6694,17 @@ static void action_click_config_provider(void *context) {
   window_single_click_subscribe(BUTTON_ID_BACK, action_back_click_handler);
 }
 
+static void start_voice_compose(void) {
+  s_pending_edit_message_id[0] = '\0';
+  s_pending_chat_command[0] = '\0';
+  s_pending_send_as_reply = false;
+  start_dictation();
+}
+
 static void main_select_click_handler(ClickRecognizerRef recognizer, void *context) {
   if (s_view_state == ViewStateChat) {
-    show_action_window(ActionMenuMain);
+    if (has_selected_message()) show_action_window(ActionMenuMain);
+    else start_voice_compose();
   } else if (s_view_state == ViewStateChatList && s_chat_menu) {
     if (s_loading_messages) {
       show_status("Loading messages...");
@@ -7147,7 +6893,7 @@ static void main_back_click_handler(ClickRecognizerRef recognizer, void *context
 // Touch gestures for the whole app (Pebble Time 2 / Round 2).
 //   Chat list:  tap a chat to open it, hold for chat actions, drag to scroll.
 //   Chat:       drag to scroll, tap a message for its menu, hold a message to
-//               react, tap "New message" to type, swipe right to go back.
+//               react, tap "Voice message" to record, swipe right to go back.
 //   Full text:  drag to scroll, swipe right to close.
 // Buttons keep working exactly as before.
 // ---------------------------------------------------------------------------
@@ -7280,21 +7026,7 @@ static bool touch_on_compose(GRect bounds, GPoint point) {
 
 static void touch_chat_tap(GRect bounds, GPoint point) {
   if (touch_on_compose(bounds, point)) {
-    GRect mic = compose_mic_rect(compose_rect_for_bounds(bounds));
-    if (grect_contains_point(&mic, &point)) {
-      // Mic button: dictate a new message.
-      s_pending_edit_message_id[0] = '\0';
-      s_pending_chat_command[0] = '\0';
-      s_pending_send_as_reply = false;
-      start_dictation();
-      return;
-    }
-    if (keyboard_is_supported()) {
-      open_touch_keyboard(KeyboardModeCompose, NULL, NULL);
-    } else {
-      s_selected_message = s_message_count;
-      show_action_window(ActionMenuMain);
-    }
+    start_voice_compose();
     return;
   }
   int index = touch_message_at(point);
@@ -7637,9 +7369,7 @@ static void deinit(void) {
   if (s_voice_recording) mic_stream_to_phone_stop();
   cancel_timer(&s_voice_tick_timer);
   cancel_timer(&s_voice_cmd_timer);
-  cancel_timer(&s_voice_transcribe_timer);
   recording_screen_destroy();
-  recording_text_clear(&s_voice_text);
 #else
   if (s_dictation_session) {
     dictation_session_destroy(s_dictation_session);

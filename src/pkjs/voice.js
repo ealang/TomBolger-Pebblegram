@@ -1,5 +1,5 @@
-// Pebblegram voice: stream the watch mic to OpenAI; draft text is never sent
-// to Telegram until the user confirms the final transcript on the watch.
+// Pebblegram voice: stream the watch mic to OpenAI. Only the prefix already
+// accepted by the watch when the user pressed Select may be sent to Telegram.
 var KEY_KEY = 'pebblegram.voice.openaiKey';
 var MODEL_KEY = 'pebblegram.voice.openaiModel';
 var DEFAULT_MODEL = 'gpt-live-transcribe';
@@ -8,6 +8,7 @@ var SOCKET_URL = 'wss://api.openai.com/v1/realtime?intent=transcription';
 var OPENAI_RATE = 24000;
 var BACKLOG_BYTES = 30 * OPENAI_RATE * 2;
 var TEXT_BYTES = 360;
+var TEXT_LIMIT = 4096; // UTF-16 units, conservative Telegram message limit.
 var current = null;
 var keys, sendToWatch;
 var log = function() {};
@@ -20,10 +21,10 @@ function model() {
 }
 function newRun(id) {
   return {
-    id: id, socket: null, active: false, finishing: false, live: false,
-    committed: false, sentAudio: false, failed: false, final: null,
+    id: id, socket: null, active: false, live: false, failed: false,
     sampleRate: 16000, position: 0, last: 0,
-    backlog: [], backlogSize: 0, liveText: '', liveTimer: null, tailTimer: null, finalTimer: null
+    backlog: [], backlogSize: 0, liveText: '', liveTimer: null,
+    chunks: [], chars: 0
   };
 }
 function message(s, type, fields) {
@@ -36,8 +37,6 @@ function message(s, type, fields) {
 }
 function close(s) {
   clearTimeout(s.liveTimer);
-  clearTimeout(s.tailTimer);
-  clearTimeout(s.finalTimer);
   var socket = s.socket;
   s.socket = null;
   if (socket) {
@@ -68,33 +67,36 @@ function fit(text, limit) {
 function flushLive(s) {
   clearTimeout(s.liveTimer);
   s.liveTimer = null;
-  if (s.id === null || s !== current || s.finishing || s.failed) return;
+  if (s.id === null || s !== current || s.failed) return;
   while (s.liveText) {
-    var piece = fit(s.liveText, TEXT_BYTES);
-    message(s, 'voice_delta', {Text: piece});
+    if (s.chars === TEXT_LIMIT) {
+      s.liveText = '';
+      return;
+    }
+    var piece = fit(s.liveText, TEXT_BYTES)
+      .slice(0, TEXT_LIMIT - s.chars).replace(/[\uD800-\uDBFF]$/, '');
+    if (!piece) {
+      // A surrogate pair cannot be split to fill a one-unit remainder.
+      s.chars = TEXT_LIMIT;
+      s.liveText = '';
+      return;
+    }
     s.liveText = s.liveText.slice(piece.length);
+    s.chars += piece.length;
+    var index = s.chunks.length;
+    s.chunks.push(piece);
+    message(s, 'voice_delta', {Index: index, Text: piece});
   }
 }
-function finalize(s, text) {
-  var capped = (text || '').trim().slice(0, 4096).replace(/[\uD800-\uDBFF]$/, '');
-  if (!capped) return fail(s, 'Nothing was heard');
-  s.final = capped;
+function takeLive(id, count) {
+  var s = current;
+  if (!s || s.id !== id || s.failed || typeof count !== 'number' ||
+      count < 1 || count > s.chunks.length || count % 1 !== 0) return null;
+  // Never include a delta that was queued but hadn't reached the watch.
+  var text = s.chunks.slice(0, count).join('').trim();
   close(s);
-  // The watch sees the final version, not a possibly different interim
-  // transcript. Sequence numbers make a missing chunk fail closed.
-  var rest = capped, index = 0;
-  while (rest) {
-    var piece = fit(rest, TEXT_BYTES);
-    message(s, 'voice_final_chunk', {Index: index++, Text: piece});
-    rest = rest.slice(piece.length);
-  }
-  message(s, 'voice_final_done', {Count: index});
-}
-function takeFinal(id) {
-  if (!current || current.id !== id || !current.final) return null;
-  var text = current.final;
-  current.final = null;
-  return text;
+  current = null;
+  return text || null;
 }
 
 function connect(s) {
@@ -146,12 +148,9 @@ function openSocket(s, secret) {
       s.backlog.forEach(function(bytes) { sendAudio(s, bytes); });
       s.backlog = [];
       s.backlogSize = 0;
-      if (s.finishing && !s.active) commit(s);
-    } else if (type === 'conversation.item.input_audio_transcription.delta' && !s.finishing && event.delta) {
+    } else if (type === 'conversation.item.input_audio_transcription.delta' && event.delta) {
       s.liveText += event.delta;
       if (!s.liveTimer) s.liveTimer = setTimeout(function() { flushLive(s); }, 100);
-    } else if (type === 'conversation.item.input_audio_transcription.completed' && s.committed) {
-      finalize(s, event.transcript);
     } else if (type === 'error' || type === 'conversation.item.input_audio_transcription.failed') {
       log('voice: OpenAI error ' + ((event.error && event.error.code) || 'unknown'));
       fail(s, 'OpenAI could not transcribe this recording');
@@ -209,18 +208,10 @@ function resample(s, bytes) {
 
 function sendAudio(s, bytes) {
   if (!bytes.length || !s.socket || s.failed) return;
-  s.sentAudio = true;
   s.socket.send(JSON.stringify({type: 'input_audio_buffer.append', audio: base64(bytes)}));
 }
-function commit(s) {
-  if (!s.live || s.failed || s.committed) return;
-  clearTimeout(s.tailTimer);
-  if (!s.sentAudio) return fail(s, 'No audio reached the phone');
-  s.committed = true;
-  s.socket.send(JSON.stringify({type: 'input_audio_buffer.commit'}));
-}
 function onStreamStart(e) {
-  if (!current || current.finishing || current.failed) {
+  if (!current || current.failed) {
     if (current) close(current);
     current = newRun(null);
   }
@@ -229,7 +220,7 @@ function onStreamStart(e) {
 }
 function onStreamData(e) {
   var s = current;
-  if (!s || !s.active || s.failed || s.committed) return;
+  if (!s || !s.active || s.failed) return;
   var bytes = resample(s, toBytes(e && e.data));
   if (!bytes.length) return;
   if (s.live) return sendAudio(s, bytes);
@@ -242,7 +233,6 @@ function onStreamStop() {
   var s = current;
   if (!s) return;
   s.active = false;
-  if (s.finishing) commit(s);
 }
 function handleCommand(command, id) {
   if (command === 'voice_begin') {
@@ -256,13 +246,6 @@ function handleCommand(command, id) {
       current = newRun(id);
       connect(current);
     }
-  } else if (command === 'voice_finish') {
-    var s = current;
-    if (!s || s.id !== id || s.failed || s.finishing) return true;
-    s.finishing = true;
-    s.finalTimer = setTimeout(function() { fail(s, 'No final transcript from OpenAI'); }, 18000);
-    if (!s.active) commit(s);
-    else s.tailTimer = setTimeout(function() { s.active = false; commit(s); }, 650);
   } else if (command === 'voice_cancel') {
     if (current && current.id === id) {
       close(current);
@@ -297,4 +280,4 @@ function init(options) {
   Pebble.addEventListener('audiostreamstop', onStreamStop);
 }
 module.exports = {init: init, enabled: enabled, handleCommand: handleCommand,
-  takeFinal: takeFinal, applySettings: applySettings};
+  takeLive: takeLive, applySettings: applySettings};
