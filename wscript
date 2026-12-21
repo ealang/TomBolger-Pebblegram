@@ -24,8 +24,7 @@ def configure(ctx):
     ctx.load('pebble_sdk')
     # Link-time optimisation: the watch app's code lives in RAM, so a smaller
     # binary means more heap for photos, especially on 64 KB watches. The
-    # optimisations switched off make the code bigger; with the pebble-keyboard
-    # package linked in, Emery and Gabbro need the savings to stay under 64 KB.
+    # optimisations switched off make the code bigger, so keep the size flags.
     size_flags = ['-fno-reorder-blocks', '-fno-optimize-sibling-calls', '-fno-caller-saves',
                   '-fno-tree-dominator-opts', '-fno-partial-inlining']
     for platform in ctx.env.TARGET_PLATFORMS:

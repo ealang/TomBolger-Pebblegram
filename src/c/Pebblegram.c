@@ -1,6 +1,5 @@
 #include <pebble.h>
 #include "recording_screen.h"
-#include <pebble-keyboard/pebble-keyboard.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,7 +21,7 @@
 // Photos arrive as ready-to-draw Pebble bitmaps (see image_start), so the bytes
 // on the wire are exactly the heap a photo occupies; nothing is decoded on the
 // watch. MAX_IMAGE_BYTES caps one photo, IMAGE_HEAP_RESERVE is kept free for
-// menus, the keyboard and incoming messages, and IMAGE_TALL_MAX_H is how tall a
+// menus and incoming messages, and IMAGE_TALL_MAX_H is how tall a
 // screenshot may be drawn before it is scaled down to fit.
 #define MAX_IMAGE_BYTES PBL_PLATFORM_SWITCH(PBL_PLATFORM_TYPE_CURRENT, 14000, 16000, 16000, 7000, 48000, 7000, 48000)
 #define IMAGE_HEAP_RESERVE PBL_PLATFORM_SWITCH(PBL_PLATFORM_TYPE_CURRENT, 5000, 5000, 5000, 4500, 12000, 4500, 12000)
@@ -38,8 +37,6 @@
 #define APP_OUTBOX_SIZE PBL_PLATFORM_SWITCH(PBL_PLATFORM_TYPE_CURRENT, 512, 512, 512, 512, 1024, 512, 1024)
 #define BW_UI PBL_PLATFORM_SWITCH(PBL_PLATFORM_TYPE_CURRENT, 0, 0, 0, 1, 0, 1, 0)
 #define ROUND_UI PBL_PLATFORM_SWITCH(PBL_PLATFORM_TYPE_CURRENT, 0, 0, 0, 0, 0, 0, 1)
-#define MAX_CANNED 10
-#define CANNED_TEXT_LEN 40
 #define PG_MIN(a, b) ((a) < (b) ? (a) : (b))
 #define PG_MAX(a, b) ((a) > (b) ? (a) : (b))
 #define APP_COLOR GColorCobaltBlue
@@ -282,13 +279,12 @@ static const uint8_t TG_NAME_COLORS[7] = {
 #define IMAGE_DIAG_LOGS 0
 #define STATUS_CLEAR_MS 1000
 #define VIEW_TRANSITION_MS 120
-#define TOUCH_KEYBOARD_MAX_TEXT 400
 // Only watches with a touchscreen. Pebble 2 Duo (flint) firmware exposes the
 // touch API too, but has no touchscreen and needs that RAM for itself.
 #if defined(_PBL_API_EXISTS_touch_service_subscribe) && (defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO))
-#define TOUCH_KEYBOARD_AVAILABLE 1
+#define TOUCH_AVAILABLE 1
 #else
-#define TOUCH_KEYBOARD_AVAILABLE 0
+#define TOUCH_AVAILABLE 0
 #endif
 
 #if IMAGE_DIAG_LOGS
@@ -306,36 +302,19 @@ typedef enum {
 
 typedef enum {
   ActionMenuChat,
-  ActionMenuCanned,
-  ActionMenuConfirm,
-  ActionMenuEmojiReplyGrid,
+  ActionMenuConfirmDeleteChat,
   ActionMenuFullText
 } ActionMenuMode;
 
 typedef enum {
-  ActionItemCanned,
-  ActionItemReplyCanned,
-  ActionItemReplyEmoji,
-  ActionItemEmoji,
-  ActionItemEdit,
-  ActionItemDelete,
-  ActionItemFullContext,
-  ActionItemGoToBottom,
-  ActionItemArchiveChat,
+  ActionItemArchiveChat = 1,
   ActionItemDeleteChat,
   ActionItemMuteChat,
   ActionItemMarkUnread,
   ActionItemGoBack,
-  ActionItemConfirmSend,
+  ActionItemConfirmDeleteChat,
   ActionItemConfirmCancel,
-  ActionItemEditKeyboard
 } ActionItem;
-
-typedef enum {
-  KeyboardModeCompose,
-  KeyboardModeReply,
-  KeyboardModeEdit
-} KeyboardMode;
 
 typedef struct {
   char id[MAX_ID];
@@ -387,23 +366,6 @@ typedef struct {
   uint8_t wrap_end[WRAP_LINES];
 } Message;
 
-// Emoji offered as quick replies.
-static const char EMOJI_REPLY_CHOICES[] =
-  "👍\0" "👎\0" "❤\0" "😂\0" "🤣\0" "😊\0" "🙂\0" "😉\0"
-  "😍\0" "🥰\0" "😘\0" "😎\0" "🤔\0" "🙄\0" "😅\0" "😬\0"
-  "😐\0" "😴\0" "😢\0" "😭\0" "😱\0" "😡\0" "🤯\0" "🥺\0"
-  "🥹\0" "🫠\0" "🤗\0" "🫡\0" "🤷\0" "🙏\0" "👏\0" "🙌\0"
-  "👌\0" "✌\0" "🤞\0" "👋\0" "💪\0" "👀\0" "🔥\0" "✨\0"
-  "🎉\0" "🥳\0" "💯\0" "✅\0" "❌\0" "❓\0" "❗\0" "⭐\0"
-  "💔\0" "💕\0" "🤝\0" "🍻\0" "☕\0" "🍕\0" "🎂\0" "🎁\0"
-  "🚗\0" "🏠\0" "💤\0" "🕐\0" "🆗\0" "😀\0" "😃\0" "😄\0"
-  "😁\0" "😇\0" "😈\0" "🤪\0" "🤩\0" "🤓\0" "😷\0" "🤒\0"
-  "🤢\0" "🤮\0" "💩\0" "👻\0" "🙈\0" "😺\0" "🐶\0" "🌞\0"
-  "🌙\0" "⚡\0" "🌈\0" "☔\0";
-static const uint32_t EMOJI_REPLY_CHOICES_CLASSIC[3] = {0xe4bfefbfu, 0xe00fcdabu, 0x0001065fu};  // bit n: item n is in the classic font
-#define EMOJI_REPLY_CHOICES_COUNT 84
-#define EMOJI_REPLY_CHOICES_CLASSIC_COUNT 51
-
 static Window *s_main_window;
 static MenuLayer *s_chat_menu;
 static Layer *s_header_layer;
@@ -431,14 +393,9 @@ static Layer *s_action_layer;
 static ActionMenu *s_native_action_menu;
 static ActionMenuLevel *s_native_action_root;
 static ActionMenuMode s_action_mode;
-static ActionMenuMode s_native_deferred_mode;
+static bool s_confirm_delete_chat;
 static int s_full_text_scroll_offset;
 static int s_full_text_height;
-static bool s_full_text_context;
-static bool s_native_has_deferred_mode;
-static bool s_native_deferred_dictation;
-static int s_native_deferred_keyboard = -1;
-static char s_native_deferred_keyboard_target[MAX_ID];
 static char s_full_text_title[MAX_SENDER + 10];
 static char s_full_text_message_id[MAX_ID];
 static char s_full_text_meta[MAX_META];
@@ -497,13 +454,7 @@ static int s_avatar_size;
 static int s_avatar_received;
 static int s_avatar_expected_offset;
 static int s_avatar_transfer_id;
-static char (*s_canned)[CANNED_TEXT_LEN];
-static char *s_pending_text;
-static char s_pending_edit_message_id[MAX_ID];
-static char s_pending_chat_command[24];
-static bool s_pending_send_as_reply;
 static char s_pending_voice_reply_id[MAX_ID];
-static KeyboardLayer *s_keyboard;  // the pebble-keyboard layer over the chat while it is open
 static char s_current_chat_id[MAX_ID];
 static bool s_leave_pending;  // leave_chat waits for the outbox (a draft save is going out)
 static char s_current_chat_title[48];
@@ -572,9 +523,6 @@ static void destroy_message_images(void);
 static void release_images_for_heap(void);
 static int clamp_scroll_offset(int offset);
 static void main_back_click_handler(ClickRecognizerRef recognizer, void *context);
-static void send_text_message(const char *text, bool as_reply);
-static void edit_selected_message(const char *text);
-static void delete_selected_message(void);
 static void send_selected_chat_action(const char *command);
 static void select_chat_row(int row, bool animated);
 static void remove_chat_at(int row);
@@ -603,64 +551,20 @@ static void start_dictation(void);
 static void voice_phone_message(const char *type, DictionaryIterator *iter);
 static void action_click_config_provider(void *context);
 static void action_window_unload(Window *window);
-#if TOUCH_KEYBOARD_AVAILABLE
+#if TOUCH_AVAILABLE
 static void touch_handler(const TouchEvent *event, void *context);
 #endif
-static void reset_touch_keyboard(void);
-static void close_touch_keyboard(void);
-static void open_touch_keyboard(KeyboardMode mode, const char *target_id, const char *initial_text);
-static void touch_keyboard_send_result(bool ok);
-static void touch_keyboard_draft_received(DictionaryIterator *iter);
 static int find_message_index_by_id(const char *id);
-static void remove_message_at(int index);
 static void set_chat_scroll_offset(int offset, bool animated);
 static GRect compose_rect_for_bounds(GRect bounds);
 static bool has_selected_message(void);
 static bool compose_target_is_selected(void);
 static void recalc_message_layout(void);
 static void scroll_to_bottom(bool animated);
-static void go_to_bottom(void);
 static void set_chat_scroll_offset(int target, bool animated);
 static void set_chat_scroll_offset_quiet(int target);
 static void chat_scroll_timer_callback(void *data);
 static void messages_root_update_proc(Layer *layer, GContext *ctx);
-
-static void update_canned_replies(const char *packed) {
-  if (!packed || !packed[0]) {
-    return;
-  }
-
-  char buffer[MAX_CANNED * CANNED_TEXT_LEN];
-  copy_cstr(buffer, sizeof(buffer), packed);
-  for (int i = 0; i < MAX_CANNED; i++) {
-    s_canned[i][0] = '\0';
-  }
-
-  char *cursor = buffer;
-  for (int i = 0; i < MAX_CANNED; i++) {
-    char *separator = strchr(cursor, '|');
-    if (separator) {
-      *separator = '\0';
-    }
-    if (cursor[0]) {
-      copy_cstr(s_canned[i], sizeof(s_canned[i]), cursor);
-    }
-    if (!separator) {
-      break;
-    }
-    cursor = separator + 1;
-  }
-}
-
-static int canned_reply_count(void) {
-  int count = 0;
-  for (int i = 0; i < MAX_CANNED; i++) {
-    if (s_canned[i][0]) {
-      count++;
-    }
-  }
-  return PG_MAX(1, count);
-}
 
 static int utf8_expected_bytes(unsigned char lead) {
   if (lead < 0x80) {
@@ -1371,16 +1275,6 @@ static void set_message_image_progress(Message *message, int percent) {
   }
 }
 
-// Height of the chat left visible above the keyboard.
-static int visible_message_height(GRect bounds) {
-#if TOUCH_KEYBOARD_AVAILABLE
-  if (s_keyboard && s_messages_root) {
-    return PG_MAX(1, keyboard_layer_get_top(s_keyboard) - layer_get_frame(s_messages_root).origin.y);
-  }
-#endif
-  return bounds.size.h;
-}
-
 static int message_image_top(int index, GRect bounds) {
   (void)bounds;
   return s_message_y[index] + s_box[index].image_y;
@@ -1395,7 +1289,7 @@ static int message_image_distance(int index) {
   }
   GRect bounds = layer_get_bounds(s_messages_root);
   int view_top = s_chat_scroll_timer ? clamp_scroll_offset(s_chat_scroll_target) : s_chat_scroll_offset;
-  int view_bottom = view_top + visible_message_height(bounds);
+  int view_bottom = view_top + bounds.size.h;
   int top = message_image_top(index, bounds);
   int bottom = top + s_box[index].image_h;
   if (bottom < view_top) {
@@ -1415,13 +1309,13 @@ static bool message_image_scrolls_tall(int index, GRect bounds, int margin) {
   if (index < 0 || index >= s_message_count || !s_messages[index].image_placeholder) {
     return false;
   }
-  return s_box[index].image_h > visible_message_height(bounds) - (margin * 2);
+  return s_box[index].image_h > bounds.size.h - (margin * 2);
 }
 
 static int message_image_edge_scroll_target(int index, GRect bounds, int margin, bool align_top) {
   int image_top = message_image_top(index, bounds);
   int image_bottom = image_top + s_box[index].image_h;
-  return align_top ? image_top - margin : image_bottom + margin - visible_message_height(bounds);
+  return align_top ? image_top - margin : image_bottom + margin - bounds.size.h;
 }
 
 static size_t image_heap_free(void) {
@@ -1587,9 +1481,6 @@ static bool send_command_with_status(const char *command, const char *chat_id, c
   }
   if (reply_to) {
     ok = ok && dict_write_cstring(iter, MESSAGE_KEY_ReplyTo, reply_to) == DICT_OK;
-  }
-  if (text && message_id && strcmp(command, "edit_message") == 0) {
-    ok = ok && dict_write_cstring(iter, MESSAGE_KEY_EditMessageId, message_id) == DICT_OK;
   }
   if (message_id) {
     ok = ok && dict_write_cstring(iter, MESSAGE_KEY_MessageId, message_id) == DICT_OK;
@@ -2277,7 +2168,7 @@ static int clamp_scroll_offset(int offset) {
     return 0;
   }
   GRect bounds = layer_get_bounds(s_messages_root);
-  int max_offset = PG_MAX(0, s_chat_content_height - visible_message_height(bounds));
+  int max_offset = PG_MAX(0, s_chat_content_height - bounds.size.h);
   return PG_MAX(0, PG_MIN(offset, max_offset));
 }
 
@@ -2533,47 +2424,6 @@ static Message *append_message_slot(void) {
   init_message_strings(&s_messages[s_message_count]);
   s_message_count++;
   return &s_messages[s_message_count - 1];
-}
-
-static void remove_message_at(int index) {
-  char anchor_id[MAX_ID];
-  int anchor_y = 0;
-  anchor_id[0] = '\0';
-  if (index < 0 || index >= s_message_count) {
-    return;
-  }
-  if (s_messages_root) {
-    recalc_message_layout();
-    int anchor_index = index + 1 < s_message_count ? index + 1 : index - 1;
-    if (anchor_index >= 0 && anchor_index < s_message_count) {
-      copy_cstr(anchor_id, sizeof(anchor_id), s_messages[anchor_index].id);
-      anchor_y = s_message_y[anchor_index];
-    }
-  }
-  clear_message_slot(&s_messages[index]);
-  for (int i = index; i < s_message_count - 1; i++) {
-    s_messages[i] = s_messages[i + 1];
-  }
-  memset(&s_messages[s_message_count - 1], 0, sizeof(Message));
-  init_message_strings(&s_messages[s_message_count - 1]);
-  s_message_count--;
-  if (s_message_count <= 0) {
-    s_selected_message = s_at_newest ? s_message_count : -1;
-  } else if (index < s_message_count) {
-    s_selected_message = index;
-  } else {
-    s_selected_message = s_message_count - 1;
-  }
-  if (s_messages_root) {
-    if (anchor_id[0]) {
-      preserve_stream_anchor(anchor_id, anchor_y, true);
-    } else {
-      recalc_message_layout();
-      set_chat_scroll_offset(s_chat_scroll_offset, false);
-      mark_messages_dirty();
-      request_next_image();
-    }
-  }
 }
 
 static void preserve_stream_anchor(const char *anchor_id, int anchor_y, bool dirty) {
@@ -3182,17 +3032,16 @@ static void recalc_message_layout(void) {
     y += s_message_h[i];
   }
   int bottom_pad = ROUND_UI ? 28 : 5;  // round: keeps the input bar inside the circle
-  int compose_min_y = visible_message_height(bounds) - COMPOSE_BAR_H - (ROUND_UI ? 28 : 5);
-  bool reserve_compose_bubble = s_at_newest && !s_keyboard;
+  int compose_min_y = bounds.size.h - COMPOSE_BAR_H - (ROUND_UI ? 28 : 5);
   // Short chats sit at the bottom, just above the input bar, like Telegram.
-  if (reserve_compose_bubble && s_message_count > 0 && y + BUBBLE_GAP_OTHER < compose_min_y) {
+  if (s_at_newest && s_message_count > 0 && y + BUBBLE_GAP_OTHER < compose_min_y) {
     int shift = compose_min_y - BUBBLE_GAP_OTHER - y;
     for (int i = 0; i < s_message_count; i++) {
       s_message_y[i] += shift;
     }
     y += shift;
   }
-  if (reserve_compose_bubble) {
+  if (s_at_newest) {
     s_compose_bubble_y = PG_MAX(y + BUBBLE_GAP_OTHER, compose_min_y);
     s_chat_content_height = s_compose_bubble_y + COMPOSE_BAR_H + bottom_pad;
   } else {
@@ -3208,26 +3057,6 @@ static void scroll_to_bottom(bool animated) {
   s_selected_message = s_at_newest ? s_message_count : (s_message_count > 0 ? s_message_count - 1 : -1);
   set_chat_scroll_offset(s_chat_content_height, animated);
   request_next_image();
-}
-
-static void go_to_bottom(void) {
-  cancel_message_timeout();
-  cancel_message_retry();
-  s_loading_older_messages = false;
-  s_loading_newer_messages = false;
-  s_older_anchor_id[0] = '\0';
-  s_newer_anchor_id[0] = '\0';
-  s_older_anchor_y = 0;
-  s_newer_anchor_y = 0;
-  clear_message_stage();
-  reset_message_stream_state();
-  if (s_at_newest) {
-    scroll_to_bottom(true);
-  } else {
-    s_user_scrolled_messages = false;
-    s_message_scroll_direction = 1;
-    request_newer_messages(false);
-  }
 }
 
 static void chat_scroll_timer_callback(void *data) {
@@ -3297,294 +3126,6 @@ static void render_messages(void) {
   mark_messages_dirty();
   request_next_image();
 }
-
-#if TOUCH_KEYBOARD_AVAILABLE
-// ---------------------------------------------------------------------------
-// Keyboard conversation (touch watches: Pebble Time 2 / Emery, Round 2 / Gabbro)
-//
-// The keyboard itself, a layer over the bottom of the chat window, is the pebble-keyboard
-// package. This is the chat's side of it: the draft (kept across closes and synced with
-// Telegram), the reply or edit target, and the pending message that stands in for a sent one.
-// ---------------------------------------------------------------------------
-
-#define KB_SAVE_RETRY_MS 600
-
-static KeyboardMode s_kb_mode;
-static char *s_kb_draft;
-static char s_kb_target_id[MAX_ID];
-static bool s_kb_awaiting_send;
-static uint32_t s_kb_synced;  // hash of the draft Telegram has (0: none)
-static AppTimer *s_kb_save_timer;
-
-static const char *kb_placeholder(void) {
-  switch (s_kb_mode) {
-    case KeyboardModeReply:
-      return "Reply...";
-    case KeyboardModeEdit:
-      return "Edit message...";
-    case KeyboardModeCompose:
-      break;
-  }
-  return "Message...";
-}
-
-static const char *kb_send_label(void) {
-  return s_kb_mode == KeyboardModeEdit ? "save" : "send";
-}
-
-static const char *kb_reply_target(void) {
-  return s_kb_mode == KeyboardModeReply ? s_kb_target_id : "";
-}
-
-// 0 for no draft; otherwise a hash of the text and its reply target.
-static uint32_t kb_draft_hash(const char *text, const char *reply_to) {
-  uint32_t hash = 0;
-  for (; *text; text++) {
-    hash = hash * 31 + (uint8_t)*text;
-  }
-  for (; hash && *reply_to; reply_to++) {
-    hash = hash * 31 + (uint8_t)*reply_to;
-  }
-  return hash;
-}
-
-static void kb_save_retry(void *context);
-
-// Hands the draft to Telegram, via the phone, unless it is what Telegram has.
-// When the outbox is busy it tries once more shortly. Edits are not drafts.
-static void kb_save_draft(bool retry_later) {
-  const char *reply_to = kb_reply_target();
-  uint32_t hash = kb_draft_hash(s_kb_draft, reply_to);
-  if (s_kb_mode == KeyboardModeEdit || hash == s_kb_synced) {
-    return;
-  }
-  if (send_command_with_status("save_draft", s_current_chat_id, s_kb_draft,
-                               reply_to[0] ? reply_to : NULL, NULL, false)) {
-    s_kb_synced = hash;
-  } else if (retry_later && !s_kb_save_timer) {
-    s_kb_save_timer = app_timer_register(KB_SAVE_RETRY_MS, kb_save_retry, NULL);
-  }
-}
-
-static void kb_save_retry(void *context) {
-  s_kb_save_timer = NULL;
-  kb_save_draft(false);
-}
-
-// The phone sends the Telegram draft of the open chat (also when it changes on another device).
-// A draft being typed here wins; otherwise the draft is loaded, into the keyboard if it is up.
-static void touch_keyboard_draft_received(DictionaryIterator *iter) {
-  const char *chat_id = tuple_cstring(iter, MESSAGE_KEY_ChatId);
-  const char *text = tuple_cstring(iter, MESSAGE_KEY_Text);
-  const char *reply_to = tuple_cstring(iter, MESSAGE_KEY_ReplyTo);
-  if (!chat_id || !text || strcmp(chat_id, s_current_chat_id) != 0 || s_kb_mode == KeyboardModeEdit ||
-      kb_draft_hash(s_kb_draft, kb_reply_target()) != s_kb_synced) {
-    return;
-  }
-  reply_to = text[0] && reply_to ? reply_to : "";
-  s_kb_mode = reply_to[0] ? KeyboardModeReply : KeyboardModeCompose;
-  copy_cstr(s_kb_target_id, sizeof(s_kb_target_id), reply_to);
-  copy_cstr(s_kb_draft, TOUCH_KEYBOARD_MAX_TEXT, text);
-  s_kb_synced = kb_draft_hash(s_kb_draft, reply_to);
-  if (s_keyboard) {
-    keyboard_layer_set_text(s_keyboard, s_kb_draft);
-  } else {
-    mark_messages_dirty();
-  }
-}
-
-// Forget the draft entirely (after sending, or when leaving the chat, once Telegram has it).
-static void reset_touch_keyboard(void) {
-  kb_save_draft(true);
-  s_kb_synced = 0;
-  s_kb_draft[0] = '\0';
-  s_kb_target_id[0] = '\0';
-  s_kb_mode = KeyboardModeCompose;
-}
-
-static void kb_changed(const char *text, void *context) {
-  copy_cstr(s_kb_draft, TOUCH_KEYBOARD_MAX_TEXT, text);
-}
-
-// The text field grew or shrank: the chat gets the room above the keys, newest message in view.
-static void kb_resized(int16_t top, void *context) {
-  recalc_message_layout();
-  set_chat_scroll_offset(s_chat_content_height, false);
-}
-
-// Back, a tap on the chat, or the chat window going away: the draft is kept, so reopening the
-// keyboard picks up where you left off.
-static void close_touch_keyboard(void) {
-  if (!s_keyboard) {
-    return;
-  }
-  keyboard_layer_destroy(s_keyboard);
-  s_keyboard = NULL;
-  kb_save_draft(true);
-  window_set_click_config_provider(s_main_window, click_config_provider);
-  if (s_messages_root) {
-    recalc_message_layout();
-    set_chat_scroll_offset(s_chat_content_height, false);
-  }
-}
-
-// The submit callback cannot destroy the layer it is called from, so a sent message closes it here.
-static void kb_close_callback(void *context) {
-  close_touch_keyboard();
-}
-
-static void kb_mark_pending_failed(void) {
-  int index = find_message_index_by_id("pending");
-  if (index >= 0) {
-    Message *message = &s_messages[index];
-    char text[TOUCH_KEYBOARD_MAX_TEXT];
-    copy_cstr(text, sizeof(text), message->text);
-    set_message_strings(message, NULL, text, NULL, "not sent", NULL);
-    copy_cstr(message->id, sizeof(message->id), "failed");
-    // The failed bubble still holds the text, so it comes back as the draft.
-    if (!s_kb_draft[0]) {
-      copy_cstr(s_kb_draft, TOUCH_KEYBOARD_MAX_TEXT, text);
-      if (s_keyboard) {
-        keyboard_layer_set_text(s_keyboard, s_kb_draft);
-      }
-    }
-  }
-  s_kb_awaiting_send = false;
-  if (s_messages_root) {
-    recalc_message_layout();
-    mark_messages_dirty();
-  }
-}
-
-// Called from the inbox for "sent" / "error" replies.
-static void touch_keyboard_send_result(bool ok) {
-  if (!s_kb_awaiting_send) {
-    return;
-  }
-  if (ok) {
-    s_kb_awaiting_send = false;
-    int index = find_message_index_by_id("pending");
-    if (index >= 0) {
-      Message *message = &s_messages[index];
-      char text[TOUCH_KEYBOARD_MAX_TEXT];
-      copy_cstr(text, sizeof(text), message->text);
-      set_message_strings(message, NULL, text, NULL, "sent", NULL);
-      mark_messages_dirty();
-    }
-  } else {
-    kb_mark_pending_failed();
-    show_status("Not sent - reopen keyboard to retry");
-  }
-}
-
-// Send or save. Returning false while the outbox is busy keeps the keyboard and its text.
-static bool kb_submitted(const char *text, void *context) {
-  if (s_kb_mode == KeyboardModeEdit) {
-    if (!s_kb_target_id[0]) {
-      show_status("No edit target");
-      return false;
-    }
-    show_status("Editing...");
-    if (!send_command("edit_message", s_current_chat_id, text, NULL, s_kb_target_id)) {
-      return false;
-    }
-    app_timer_register(0, kb_close_callback, NULL);
-    reset_touch_keyboard();
-    return true;
-  }
-
-  const char *reply_to = (s_kb_mode == KeyboardModeReply && s_kb_target_id[0]) ? s_kb_target_id : NULL;
-  show_status("Sending...");
-  if (!send_command("send_message", s_current_chat_id, text, reply_to, NULL)) {
-    return false;
-  }
-
-  app_timer_register(0, kb_close_callback, NULL);
-  s_kb_awaiting_send = true;
-  s_kb_draft[0] = '\0';  // the phone clears the Telegram draft itself
-  s_kb_synced = 0;
-  reset_touch_keyboard();
-
-  // Show the message straight away; the real one replaces it when it arrives.
-  int stale = find_message_index_by_id("failed");
-  if (stale >= 0) {
-    remove_message_at(stale);
-  }
-  Message *slot = append_message_slot();
-  copy_cstr(slot->id, sizeof(slot->id), "pending");
-  set_message_strings(slot, NULL, text, NULL, "...", NULL);
-  slot->outgoing = true;
-  s_at_newest = true;
-  s_user_scrolled_messages = false;
-  s_selected_message = s_message_count - 1;
-  if (s_messages_root) {
-    recalc_message_layout();
-    set_chat_scroll_offset(s_chat_content_height, true);
-    mark_messages_dirty();
-  }
-  return true;
-}
-
-static void open_touch_keyboard(KeyboardMode mode, const char *target_id, const char *initial_text) {
-  if (!keyboard_is_supported() || s_view_state != ViewStateChat || !s_messages_root ||
-      s_keyboard) {
-    return;
-  }
-  if (mode == KeyboardModeCompose && s_kb_draft[0]) {
-    // "New message" / "Keyboard" resumes whatever you were typing.
-    mode = s_kb_mode;
-    target_id = s_kb_target_id[0] ? s_kb_target_id : NULL;
-  }
-  bool same_target = mode == s_kb_mode &&
-                     strcmp(s_kb_target_id, target_id ? target_id : "") == 0;
-  if (!same_target) {
-    // Different conversation target: start fresh (edits start from the message text).
-    s_kb_draft[0] = '\0';
-  }
-  s_kb_mode = mode;
-  copy_cstr(s_kb_target_id, sizeof(s_kb_target_id), target_id);
-  if (initial_text && !s_kb_draft[0]) {
-    copy_cstr(s_kb_draft, TOUCH_KEYBOARD_MAX_TEXT, initial_text);
-  }
-  KeyboardConfig config = {
-    .initial_text = s_kb_draft,
-    .placeholder = kb_placeholder(),
-    .send_label = kb_send_label(),
-    .max_length = TOUCH_KEYBOARD_MAX_TEXT - 1,
-    .accent = TG_ACCENT,
-    .no_auto_shift = mode == KeyboardModeEdit,
-    .on_submit = kb_submitted,
-    .on_change = kb_changed,
-    .on_resize = kb_resized,
-  };
-  Layer *window_layer = window_get_root_layer(s_main_window);
-  s_keyboard = keyboard_layer_create(layer_get_bounds(window_layer), &config);
-  if (!s_keyboard) {
-    return;
-  }
-  layer_add_child(window_layer, keyboard_layer_get_layer(s_keyboard));
-  window_set_click_config_provider(s_main_window, click_config_provider);
-  show_status(mode == KeyboardModeEdit ? "Edit message" : mode == KeyboardModeReply ? "Reply" :
-                                                                                       "Type message");
-  recalc_message_layout();
-  set_chat_scroll_offset(s_chat_content_height, true);
-}
-#else
-static void reset_touch_keyboard(void) {
-}
-
-static void close_touch_keyboard(void) {
-}
-
-static void open_touch_keyboard(KeyboardMode mode, const char *target_id, const char *initial_text) {
-}
-
-static void touch_keyboard_send_result(bool ok) {
-}
-
-static void touch_keyboard_draft_received(DictionaryIterator *iter) {
-}
-#endif
 
 static void draw_message_meta_at(GContext *ctx, const Message *m, int right, int y, GColor color) {
   char time_text[8];
@@ -3973,7 +3514,7 @@ static void messages_root_update_proc(Layer *layer, GContext *ctx) {
   }
 
   GRect compose_rect = compose_rect_for_bounds(bounds);
-  if (s_at_newest && !s_keyboard &&
+  if (s_at_newest &&
       compose_rect.origin.y < bounds.size.h && compose_rect.origin.y + COMPOSE_BAR_H > 0 &&
       compose_rect.size.w >= COMPOSE_BAR_H * 2) {
     draw_compose_bar(ctx, compose_rect, compose_target_is_selected());
@@ -4576,12 +4117,6 @@ static void request_messages(const char *chat_id) {
   s_leave_pending = false;
   cancel_message_timeout();
   cancel_message_retry();
-  // Any draft still here belongs to the previous chat (leaving it already saved it):
-  // mark it synced so it is never saved into this one.
-#if TOUCH_KEYBOARD_AVAILABLE
-  s_kb_synced = kb_draft_hash(s_kb_draft, kb_reply_target());
-#endif
-  reset_touch_keyboard();
   destroy_message_images();
   clear_message_stage();
   s_loading_older_messages = false;
@@ -4634,29 +4169,6 @@ static void maybe_prefetch_newer_messages(void) {
   }
 }
 
-static void send_text_message(const char *text, bool as_reply) {
-  const char *reply_to = NULL;
-  if (!text || !text[0]) {
-    show_status("Nothing to send");
-    return;
-  }
-  if (as_reply && s_selected_message >= 0 && s_selected_message < s_message_count) {
-    reply_to = s_messages[s_selected_message].id;
-  }
-  show_status("Sending...");
-  send_command("send_message", s_current_chat_id, text, reply_to, NULL);
-}
-
-static void edit_selected_message(const char *text) {
-  if (!s_pending_edit_message_id[0]) {
-    show_status("No edit target");
-    return;
-  }
-  show_status("Editing...");
-  send_command("edit_message", s_current_chat_id, text, NULL, s_pending_edit_message_id);
-  s_pending_edit_message_id[0] = '\0';
-}
-
 static bool has_selected_message(void) {
   return s_selected_message >= 0 && s_selected_message < s_message_count;
 }
@@ -4665,49 +4177,8 @@ static bool compose_target_is_selected(void) {
   return s_at_newest && s_selected_message == s_message_count;
 }
 
-static void delete_selected_message(void) {
-  if (s_selected_message < 0 || s_selected_message >= s_message_count) {
-    return;
-  }
-  char message_id[MAX_ID];
-  int delete_index = s_selected_message;
-  copy_cstr(message_id, sizeof(message_id), s_messages[s_selected_message].id);
-  show_status("Deleting...");
-  if (send_command("delete_message", s_current_chat_id, NULL, NULL, message_id)) {
-    remove_message_at(delete_index);
-  }
-}
-
 // PebbleOS 4.29.0 added ~1,200 emoji to the system fonts.
-static bool emoji_fonts_expanded(void) {
-  static int s_expanded = -1;
-  if (s_expanded < 0) {
-    WatchInfoVersion version = watch_info_get_firmware_version();
-    s_expanded = (version.major > 4 || (version.major == 4 && version.minor >= 29)) ? 1 : 0;
-  }
-  return s_expanded == 1;
-}
-
 // The index-th item of a NUL-separated list the current emoji font can draw (index in range).
-static const char *emoji_choice_at(const char *list, const uint32_t *classic, int index) {
-  for (int bit = 0;; bit++, list += strlen(list) + 1) {
-    if ((emoji_fonts_expanded() || ((classic[bit / 32] >> (bit % 32)) & 1)) && index-- == 0) {
-      return list;
-    }
-  }
-}
-
-static int emoji_reply_count(void) {
-  return emoji_fonts_expanded() ? EMOJI_REPLY_CHOICES_COUNT : EMOJI_REPLY_CHOICES_CLASSIC_COUNT;
-}
-
-static const char *emoji_reply_glyph_at(int index) {
-  if (index < 0 || index >= emoji_reply_count()) {
-    return "";
-  }
-  return emoji_choice_at(EMOJI_REPLY_CHOICES, EMOJI_REPLY_CHOICES_CLASSIC, index);
-}
-
 static void send_selected_chat_action(const char *command) {
   if (s_selected_chat < 0 || s_selected_chat >= s_chat_count) {
     return;
@@ -4831,16 +4302,6 @@ static void inbox_received_callback(DictionaryIterator *iter, void *context) {
     return;
   }
 
-  if (strcmp(type, "settings") == 0) {
-    update_canned_replies(tuple_cstring(iter, MESSAGE_KEY_CannedReplies));
-    return;
-  }
-
-  if (strcmp(type, "draft") == 0) {
-    touch_keyboard_draft_received(iter);
-    return;
-  }
-
   if (strcmp(type, "appearance") == 0) {
     appearance_receive(iter);
     return;
@@ -4851,9 +4312,6 @@ static void inbox_received_callback(DictionaryIterator *iter, void *context) {
     char *offer = tuple_cstring(iter, MESSAGE_KEY_Text);
     clear_qr();
     s_offer_qr = offer && strcmp(offer, "qr") == 0;
-    if (error && strncmp(error, "Send failed", 11) == 0) {
-      touch_keyboard_send_result(false);
-    }
     cancel_message_timeout();
     cancel_message_retry();
     cancel_timer(&s_chat_retry_timer);
@@ -5631,28 +5089,8 @@ static void inbox_received_callback(DictionaryIterator *iter, void *context) {
     return;
   }
 
-  if (strcmp(type, "reacted") == 0) {
-    show_status("Reacted");
-  }
-
   if (strcmp(type, "sent") == 0) {
-    touch_keyboard_send_result(true);
     show_status("Sent");
-    return;
-  }
-
-  if (strcmp(type, "edited") == 0) {
-    show_status("Edited");
-    return;
-  }
-
-  if (strcmp(type, "deleted") == 0) {
-    char *deleted_id = tuple_cstring(iter, MESSAGE_KEY_MessageId);
-    int deleted_index = find_message_index_by_id(deleted_id);
-    if (deleted_index >= 0) {
-      remove_message_at(deleted_index);
-    }
-    show_status("Deleted");
     return;
   }
 
@@ -5662,10 +5100,8 @@ static void inbox_received_callback(DictionaryIterator *iter, void *context) {
         strcmp(s_full_text_message_id, incoming_message_id) != 0) {
       return;
     }
-    const char *title = tuple_cstring(iter, MESSAGE_KEY_Sender);
-    if (title && *title) copy_cstr(s_full_text_title, sizeof(s_full_text_title), title);
     copy_cstr(s_full_text_body, MAX_FULL_TEXT, tuple_cstring(iter, MESSAGE_KEY_Text));
-    if (s_action_mode == ActionMenuFullText && s_full_text_context && s_action_layer) {
+    if (s_action_mode == ActionMenuFullText && s_action_layer) {
       s_full_text_scroll_offset = 0;
       layer_mark_dirty(s_action_layer);
     }
@@ -5743,34 +5179,19 @@ static void close_action_window(void) {
 static void native_action_perform(ActionMenu *action_menu, const ActionMenuItem *action,
                                   void *context);
 
-#define NATIVE_ACTION_INDEX_NONE 0xffff
 
 static void full_text_layer_update_proc(Layer *layer, GContext *ctx) {
   GRect bounds = layer_get_bounds(layer);
   graphics_context_set_fill_color(ctx, TG_LIST_BG);
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
 
-  char title[MAX_SENDER + 10];
-  const char *text = "";
-  const char *heading = NULL;
-  const char *meta = NULL;
+  const char *heading = s_full_text_title;
+  const char *text = s_full_text_body ? s_full_text_body : "";
+  const char *meta = s_full_text_meta;
   GFont full_font = bubble_text_font(s_appearance.text_size);
   int pad = ROUND_UI ? 30 : 10;
   int text_w = bounds.size.w - (pad * 2);
   int header_h = ROUND_UI ? 50 : 30;
-
-  // The message may no longer be the chat selection when this draws.
-  if (s_full_text_context && s_full_text_body) {
-    heading = s_full_text_title;
-    text = s_full_text_body;
-    meta = s_full_text_meta;
-  } else if (has_selected_message()) {
-    Message *m = &s_messages[s_selected_message];
-    copy_cstr(title, sizeof(title), m->outgoing ? "You" : (m->sender[0] ? m->sender : "Message"));
-    heading = title;
-    text = m->text;
-    meta = m->meta;
-  }
 
   GSize text_size = graphics_text_layout_get_content_size(
     text, full_font, GRect(0, 0, text_w, 4000), GTextOverflowModeWordWrap, GTextAlignmentLeft);
@@ -5823,61 +5244,10 @@ static void full_text_layer_update_proc(Layer *layer, GContext *ctx) {
   }
 }
 
-static void *native_action_data(ActionItem item, int index) {
-  uintptr_t packed_index = index < 0 ? NATIVE_ACTION_INDEX_NONE : (uint16_t)index;
-  uintptr_t packed = (((uintptr_t)item & 0xffff) << 16) | (packed_index & 0xffff);
-  return (void *)packed;
-}
-
-static ActionItem native_action_data_item(void *data) {
-  return (ActionItem)((((uintptr_t)data) >> 16) & 0xffff);
-}
-
-static int native_action_data_index(void *data) {
-  uint16_t index = (uint16_t)(((uintptr_t)data) & 0xffff);
-  return index == NATIVE_ACTION_INDEX_NONE ? -1 : (int)index;
-}
-
 static bool native_add_action(ActionMenuLevel *level, const char *label,
-                              ActionItem item, int index) {
+                              ActionItem item) {
   return action_menu_level_add_action(level, label, native_action_perform,
-                                      native_action_data(item, index)) != NULL;
-}
-
-static void native_defer_action_mode(ActionMenuMode mode) {
-  s_native_deferred_mode = mode;
-  s_native_has_deferred_mode = true;
-}
-
-static ActionMenuLevel *native_create_canned_level(bool as_reply) {
-  int count = canned_reply_count();
-  ActionMenuLevel *level = action_menu_level_create((uint16_t)PG_MAX(1, count));
-  if (!level) {
-    return NULL;
-  }
-  if (count <= 0) {
-    native_add_action(level, "No canned messages", ActionItemConfirmCancel, -1);
-    return level;
-  }
-  for (int i = 0; i < count; i++) {
-    native_add_action(level, s_canned[i][0] ? s_canned[i] : "Canned message",
-                      as_reply ? ActionItemReplyCanned : ActionItemCanned, i);
-  }
-  return level;
-}
-
-static ActionMenuLevel *native_create_emoji_level(bool as_reply) {
-  int count = emoji_reply_count();
-  ActionMenuLevel *level = action_menu_level_create((uint16_t)PG_MAX(1, count));
-  if (!level) {
-    return NULL;
-  }
-  action_menu_level_set_display_mode(level, ActionMenuLevelDisplayModeThin);
-  for (int i = 0; i < count; i++) {
-    native_add_action(level, emoji_reply_glyph_at(i),
-                      as_reply ? ActionItemReplyEmoji : ActionItemEmoji, i);
-  }
-  return level;
+                                      (void *)(uintptr_t)item) != NULL;
 }
 
 static ActionMenuLevel *native_build_chat_level(void) {
@@ -5885,11 +5255,11 @@ static ActionMenuLevel *native_build_chat_level(void) {
   if (!level) {
     return NULL;
   }
-  native_add_action(level, "Archive Chat", ActionItemArchiveChat, -1);
-  native_add_action(level, "Delete Chat", ActionItemDeleteChat, -1);
-  native_add_action(level, "Mute Chat", ActionItemMuteChat, -1);
-  native_add_action(level, "Mark as Unread", ActionItemMarkUnread, -1);
-  native_add_action(level, "Go Back", ActionItemGoBack, -1);
+  native_add_action(level, "Archive Chat", ActionItemArchiveChat);
+  native_add_action(level, "Delete Chat", ActionItemDeleteChat);
+  native_add_action(level, "Mute Chat", ActionItemMuteChat);
+  native_add_action(level, "Mark as Unread", ActionItemMarkUnread);
+  native_add_action(level, "Go Back", ActionItemGoBack);
   return level;
 }
 
@@ -5898,9 +5268,8 @@ static ActionMenuLevel *native_build_confirm_level(void) {
   if (!level) {
     return NULL;
   }
-  native_add_action(level, s_pending_chat_command[0] ? "Delete" : "Send",
-                    ActionItemConfirmSend, -1);
-  native_add_action(level, "Cancel", ActionItemConfirmCancel, -1);
+  native_add_action(level, "Delete", ActionItemConfirmDeleteChat);
+  native_add_action(level, "Cancel", ActionItemConfirmCancel);
   return level;
 }
 
@@ -5908,12 +5277,8 @@ static ActionMenuLevel *native_build_action_level(ActionMenuMode mode) {
   switch (mode) {
     case ActionMenuChat:
       return native_build_chat_level();
-    case ActionMenuCanned:
-      return native_create_canned_level(s_pending_send_as_reply);
-    case ActionMenuConfirm:
+    case ActionMenuConfirmDeleteChat:
       return native_build_confirm_level();
-    case ActionMenuEmojiReplyGrid:
-      return native_create_emoji_level(s_pending_send_as_reply);
     case ActionMenuFullText:
       return NULL;
   }
@@ -5923,31 +5288,16 @@ static ActionMenuLevel *native_build_action_level(ActionMenuMode mode) {
 static void native_action_menu_did_close(ActionMenu *menu, const ActionMenuItem *performed_action,
                                          void *context) {
   ActionMenuLevel *root = s_native_action_root;
-  int keyboard_mode = s_native_deferred_keyboard;
-  s_native_deferred_keyboard = -1;
-  bool start_dictation_after_close = s_native_deferred_dictation;
-  bool show_next = s_native_has_deferred_mode;
-  ActionMenuMode next_mode = s_native_deferred_mode;
 
   s_native_action_menu = NULL;
   s_native_action_root = NULL;
-  s_native_deferred_dictation = false;
-  s_native_has_deferred_mode = false;
+  bool confirm_delete = s_confirm_delete_chat;
+  s_confirm_delete_chat = false;
 
   if (root) {
     action_menu_hierarchy_destroy(root, NULL, NULL);
   }
-
-  if (keyboard_mode >= 0) {
-    const char *target = s_native_deferred_keyboard_target[0] ? s_native_deferred_keyboard_target : NULL;
-    int index = target ? find_message_index_by_id(target) : -1;
-    const char *initial = (keyboard_mode == KeyboardModeEdit && index >= 0) ? s_messages[index].text : NULL;
-    open_touch_keyboard((KeyboardMode)keyboard_mode, target, initial);
-  } else if (start_dictation_after_close) {
-    start_dictation();
-  } else if (show_next) {
-    show_action_window(next_mode);
-  }
+  if (confirm_delete) show_action_window(ActionMenuConfirmDeleteChat);
 }
 
 static bool show_native_action_menu(ActionMenuMode mode) {
@@ -5991,83 +5341,14 @@ static bool show_native_action_menu(ActionMenuMode mode) {
 static void native_action_perform(ActionMenu *action_menu, const ActionMenuItem *action,
                                   void *context) {
   void *data = action_menu_item_get_action_data(action);
-  ActionItem item = native_action_data_item(data);
-  int index = native_action_data_index(data);
+  ActionItem item = (ActionItem)(uintptr_t)data;
 
   switch (item) {
-    case ActionItemEditKeyboard:
-      if (has_selected_message() && s_messages[s_selected_message].outgoing) {
-        s_native_deferred_keyboard = KeyboardModeEdit;
-        copy_cstr(s_native_deferred_keyboard_target, sizeof(s_native_deferred_keyboard_target),
-                  s_messages[s_selected_message].id);
-      }
-      break;
-    case ActionItemCanned:
-    case ActionItemReplyCanned:
-      if (index >= 0 && index < canned_reply_count()) {
-        s_pending_edit_message_id[0] = '\0';
-        s_pending_chat_command[0] = '\0';
-        s_pending_send_as_reply = item == ActionItemReplyCanned;
-        copy_cstr(s_pending_text, MAX_TEXT, s_canned[index]);
-        native_defer_action_mode(ActionMenuConfirm);
-      }
-      break;
-    case ActionItemReplyEmoji:
-      if (index >= 0 && index < emoji_reply_count()) {
-        send_text_message(emoji_reply_glyph_at(index), true);
-        s_pending_send_as_reply = false;
-      }
-      break;
-    case ActionItemEmoji:
-      if (index >= 0 && index < emoji_reply_count()) {
-        send_text_message(emoji_reply_glyph_at(index), false);
-        s_pending_send_as_reply = false;
-      }
-      break;
-    case ActionItemEdit:
-      if (has_selected_message() && s_messages[s_selected_message].outgoing) {
-        copy_cstr(s_pending_edit_message_id, sizeof(s_pending_edit_message_id),
-                  s_messages[s_selected_message].id);
-        s_pending_chat_command[0] = '\0';
-        s_pending_send_as_reply = false;
-        s_native_deferred_dictation = true;
-      }
-      break;
-    case ActionItemDelete:
-      delete_selected_message();
-      break;
-    case ActionItemFullContext:
-      s_full_text_context = true;
-      if (!has_selected_message() || !ensure_full_text_body()) {
-        show_status("Memory low");
-        break;
-      }
-      s_full_text_meta[0] = '\0';
-      copy_cstr(s_full_text_message_id, sizeof(s_full_text_message_id), s_messages[s_selected_message].id);
-      char body[MAX_CONTEXT_TEXT];
-      message_context_strings(&s_messages[s_selected_message], s_full_text_title,
-                              sizeof(s_full_text_title), body, sizeof(body));
-      copy_cstr(s_full_text_body, MAX_FULL_TEXT, body);
-      send_command_with_status("get_context", s_current_chat_id, NULL, NULL,
-                               s_messages[s_selected_message].id, false);
-      s_full_text_scroll_offset = 0;
-      native_defer_action_mode(ActionMenuFullText);
-      break;
-    case ActionItemGoToBottom:
-      go_to_bottom();
-      break;
     case ActionItemArchiveChat:
       send_selected_chat_action("archive_chat");
       break;
     case ActionItemDeleteChat:
-      copy_cstr(s_pending_chat_command, sizeof(s_pending_chat_command), "delete_chat");
-      if (s_selected_chat >= 0 && s_selected_chat < s_chat_count) {
-        snprintf(s_pending_text, MAX_TEXT, "Delete %s?",
-                 s_chats[s_selected_chat].title);
-      } else {
-        copy_cstr(s_pending_text, MAX_TEXT, "Delete chat?");
-      }
-      native_defer_action_mode(ActionMenuConfirm);
+      s_confirm_delete_chat = true;
       break;
     case ActionItemMuteChat:
       send_selected_chat_action("mute_chat");
@@ -6083,22 +5364,10 @@ static void native_action_perform(ActionMenu *action_menu, const ActionMenuItem 
       }
       send_selected_chat_action("mark_unread");
       break;
-    case ActionItemConfirmSend:
-      if (s_pending_chat_command[0]) {
-        send_selected_chat_action(s_pending_chat_command);
-        s_pending_chat_command[0] = '\0';
-      } else if (s_pending_edit_message_id[0]) {
-        edit_selected_message(s_pending_text);
-      } else {
-        send_text_message(s_pending_text, s_pending_send_as_reply);
-      }
-      s_pending_send_as_reply = false;
+    case ActionItemConfirmDeleteChat:
+      send_selected_chat_action("delete_chat");
       break;
     case ActionItemConfirmCancel:
-      s_pending_edit_message_id[0] = '\0';
-      s_pending_chat_command[0] = '\0';
-      s_pending_send_as_reply = false;
-      break;
     case ActionItemGoBack:
       break;
   }
@@ -6120,10 +5389,8 @@ static void show_action_window(ActionMenuMode mode) {
   }
   s_action_mode = mode;
   s_action_window = window_create();
-#if TOUCH_KEYBOARD_AVAILABLE
-  if (keyboard_is_supported()) {
-    window_set_touch_bridge_disabled(s_action_window, true);
-  }
+#if TOUCH_AVAILABLE
+  window_set_touch_bridge_disabled(s_action_window, true);
 #endif
   window_set_background_color(s_action_window, GColorWhite);
   window_set_click_config_provider(s_action_window, action_click_config_provider);
@@ -6144,19 +5411,17 @@ static void show_action_window(ActionMenuMode mode) {
 static void dictation_callback(DictationSession *session, DictationSessionStatus status,
                                char *transcription, void *context) {
   if (status == DictationSessionStatusSuccess && transcription) {
-    if (s_pending_edit_message_id[0]) {
-      edit_selected_message(transcription);
-    } else if (s_pending_voice_reply_id[0]) {
+    if (transcription[0]) {
       show_status("Sending...");
-      send_command("send_message", s_current_chat_id, transcription, s_pending_voice_reply_id, NULL);
+      send_command("send_message", s_current_chat_id, transcription,
+                   s_pending_voice_reply_id[0] ? s_pending_voice_reply_id : NULL, NULL);
     } else {
-      send_text_message(transcription, s_pending_send_as_reply);
+      show_status("Nothing to send");
     }
   } else {
     show_status("Dictation failed");
   }
   s_pending_voice_reply_id[0] = '\0';
-  s_pending_send_as_reply = false;
 }
 
 static void start_system_dictation(void) {
@@ -6189,7 +5454,7 @@ static uint8_t s_voice_wait_ticks;  // ticks spent waiting for the stream to ope
 static uint32_t s_voice_elapsed_ms;
 static uint64_t s_voice_run_start_ms;
 static int32_t s_voice_session;
-static char s_voice_chat[MAX_ID], s_voice_reply[MAX_ID], s_voice_edit[MAX_ID];
+static char s_voice_chat[MAX_ID], s_voice_reply[MAX_ID];
 static uint8_t s_voice_cmd_pending;
 static uint8_t s_voice_cmd_tries;
 static AppTimer *s_voice_tick_timer;
@@ -6220,13 +5485,12 @@ static bool voice_send_command(int cmd) {
   const char *command = cmd == VoiceCmdBegin ? "voice_begin" :
                         cmd == VoiceCmdFinish ? "voice_finish" :
                         cmd == VoiceCmdCancel ? "voice_cancel" :
-                        s_voice_edit[0] ? "voice_edit" : "voice_send";
+                        "voice_send";
   bool ok = dict_write_cstring(iter, MESSAGE_KEY_Command, command) == DICT_OK &&
             dict_write_int32(iter, MESSAGE_KEY_VoiceSession, s_voice_session) == DICT_OK;
   if (cmd == VoiceCmdSend) {
     ok = ok && dict_write_cstring(iter, MESSAGE_KEY_ChatId, s_voice_chat) == DICT_OK;
     if (s_voice_reply[0]) ok = ok && dict_write_cstring(iter, MESSAGE_KEY_ReplyTo, s_voice_reply) == DICT_OK;
-    if (s_voice_edit[0]) ok = ok && dict_write_cstring(iter, MESSAGE_KEY_EditMessageId, s_voice_edit) == DICT_OK;
   }
   return ok && app_message_outbox_send() == APP_MSG_OK;
 }
@@ -6376,13 +5640,11 @@ static void voice_record_done(RecordingResult result, void *context) {
     voice_stop_mic();
     s_voice_finishing = false;
     unobstructed_area_service_unsubscribe();
-    if (send) show_status(s_voice_edit[0] ? "Editing..." : "Sending...");
+    if (send) show_status("Sending...");
     voice_cmd_queue(send ? VoiceCmdSend : VoiceCmdCancel);
   }
   recording_text_clear(&result.text);
   s_pending_voice_reply_id[0] = '\0';
-  s_pending_edit_message_id[0] = '\0';
-  s_pending_send_as_reply = false;
   if (result.status == RecordingError) {
     vibes_double_pulse();
     show_status(result.error ? result.error : "Voice failed");
@@ -6419,10 +5681,7 @@ static void voice_record(void) {
   s_voice_wait_ticks = 0;
   s_voice_elapsed_ms = 0;
   copy_cstr(s_voice_chat, sizeof(s_voice_chat), s_current_chat_id);
-  copy_cstr(s_voice_edit, sizeof(s_voice_edit), s_pending_edit_message_id);
-  const char *reply = s_pending_voice_reply_id[0] ? s_pending_voice_reply_id :
-      s_pending_send_as_reply && has_selected_message() ? s_messages[s_selected_message].id : "";
-  copy_cstr(s_voice_reply, sizeof(s_voice_reply), reply);
+  copy_cstr(s_voice_reply, sizeof(s_voice_reply), s_pending_voice_reply_id);
   s_voice_cmd_pending = 0;
   cancel_timer(&s_voice_cmd_timer);
   app_focus_service_subscribe(voice_focus_changed);
@@ -6505,7 +5764,6 @@ static void open_full_message(int index) {
     return;
   }
   const Message *m = &s_messages[index];
-  s_full_text_context = true;
   copy_cstr(s_full_text_message_id, sizeof(s_full_text_message_id), m->id);
   copy_cstr(s_full_text_title, sizeof(s_full_text_title),
             m->outgoing ? "You" : (m->sender[0] ? m->sender : "Message"));
@@ -6518,18 +5776,12 @@ static void open_full_message(int index) {
 }
 
 static void start_voice_compose(void) {
-  s_pending_edit_message_id[0] = '\0';
-  s_pending_chat_command[0] = '\0';
   s_pending_voice_reply_id[0] = '\0';
-  s_pending_send_as_reply = false;
   start_dictation();
 }
 
 static void start_voice_reply(int index) {
   if (index < 0 || index >= s_message_count || !s_messages[index].id[0]) return;
-  s_pending_edit_message_id[0] = '\0';
-  s_pending_chat_command[0] = '\0';
-  s_pending_send_as_reply = false;
   // Keep the quoted message even if a refresh moves the chat selection.
   copy_cstr(s_pending_voice_reply_id, sizeof(s_pending_voice_reply_id), s_messages[index].id);
   vibes_short_pulse();
@@ -6569,7 +5821,7 @@ static void main_select_long_click_handler(ClickRecognizerRef recognizer, void *
 // start/end of the loaded messages.
 static bool chat_step(int direction, bool repeating) {
   GRect bounds = layer_get_bounds(s_messages_root);
-  int view_h = visible_message_height(bounds);
+  int view_h = bounds.size.h;
   int step = view_h / 2;
   int margin = 6;
   int offset = s_chat_scroll_offset;
@@ -6703,11 +5955,6 @@ static void main_down_click_handler(ClickRecognizerRef recognizer, void *context
 }
 
 static void main_back_click_handler(ClickRecognizerRef recognizer, void *context) {
-  if (s_keyboard) {
-    close_touch_keyboard();
-    show_status(s_current_chat_title);
-    return;
-  }
   if (s_view_state == ViewStateChat) {
     cancel_message_timeout();
     cancel_message_retry();
@@ -6717,7 +5964,6 @@ static void main_back_click_handler(ClickRecognizerRef recognizer, void *context
     s_message_transfer_id = 0;
     s_chat_view_pending = false;
     clear_message_stage();
-    reset_touch_keyboard();  // saves the draft first
     s_leave_pending = !send_command_with_status("leave_chat", s_current_chat_id, NULL, NULL, NULL, false);
     render_chat_list_with_transition();
   } else {
@@ -6725,11 +5971,11 @@ static void main_back_click_handler(ClickRecognizerRef recognizer, void *context
   }
 }
 
-#if TOUCH_KEYBOARD_AVAILABLE
+#if TOUCH_AVAILABLE
 // ---------------------------------------------------------------------------
 // Touch gestures for the whole app (Pebble Time 2 / Round 2).
 //   Chat list:  tap a chat to open it, hold for chat actions, drag to scroll.
-//   Chat:       drag to scroll, tap a message for its menu, hold a message to
+//   Chat:       drag to scroll, tap a message to open it, hold a message to
 //               reply by voice, tap "Voice message" to record, swipe right to go back.
 //   Full text:  drag to scroll, swipe right to close.
 // Buttons keep working exactly as before.
@@ -6854,7 +6100,7 @@ static int touch_message_at(GPoint point) {
 }
 
 static bool touch_on_compose(GRect bounds, GPoint point) {
-  if (!s_at_newest || s_keyboard) {
+  if (!s_at_newest) {
     return false;
   }
   GRect compose = compose_rect_for_bounds(bounds);
@@ -6870,7 +6116,6 @@ static void touch_chat_tap(GRect bounds, GPoint point) {
   if (index < 0) {
     return;
   }
-  close_touch_keyboard();  // Tapping the chat puts the keyboard away (the draft is kept).
   s_user_scrolled_messages = true;
   s_selected_message = index;
   mark_messages_dirty();
@@ -6897,7 +6142,7 @@ static void touch_chat_drag(int dy) {
 
 // After a drag, point the buttons at what's on screen and load what's needed.
 static void touch_chat_drag_end(GRect bounds) {
-  int visible_h = visible_message_height(bounds);
+  int visible_h = bounds.size.h;
   int max_offset = PG_MAX(0, s_chat_content_height - visible_h);
   int center = s_chat_scroll_offset + visible_h / 2;
   int best = -1;
@@ -6965,7 +6210,7 @@ static void touch_long_press_callback(void *context) {
 }
 
 static void touch_handler(const TouchEvent *event, void *context) {
-  if (!event || !keyboard_is_supported()) {
+  if (!event) {
     return;
   }
   // A touch that only woke the screen shouldn't do anything (PebbleOS 4.32+).
@@ -6979,12 +6224,6 @@ static void touch_handler(const TouchEvent *event, void *context) {
   if (top != s_main_window && !full_text) {
     // System menus and dictation handle their own input.
     touch_cancel_long_press();
-    s_gesture.down = false;
-    return;
-  }
-
-  // A touch that began on the keyboard is the keyboard's; one above it scrolls the chat.
-  if (s_keyboard && !full_text && keyboard_layer_handle_touch(s_keyboard, event)) {
     s_gesture.down = false;
     return;
   }
@@ -7078,15 +6317,8 @@ static void touch_handler(const TouchEvent *event, void *context) {
 static void click_config_provider(void *context) {
   window_single_click_subscribe(BUTTON_ID_SELECT, main_select_click_handler);
   window_long_click_subscribe(BUTTON_ID_SELECT, 500, main_select_long_click_handler, NULL);
-#if TOUCH_KEYBOARD_AVAILABLE
-  if (s_keyboard) {
-    keyboard_layer_click_config(s_keyboard);  // Up and Down move the cursor
-  } else
-#endif
-  {
-    window_single_repeating_click_subscribe(BUTTON_ID_UP, REPEAT_SCROLL_MS, main_up_click_handler);
-    window_single_repeating_click_subscribe(BUTTON_ID_DOWN, REPEAT_SCROLL_MS, main_down_click_handler);
-  }
+  window_single_repeating_click_subscribe(BUTTON_ID_UP, REPEAT_SCROLL_MS, main_up_click_handler);
+  window_single_repeating_click_subscribe(BUTTON_ID_DOWN, REPEAT_SCROLL_MS, main_down_click_handler);
   window_single_click_subscribe(BUTTON_ID_BACK, main_back_click_handler);
 }
 
@@ -7147,20 +6379,9 @@ static void main_window_appear(Window *window) {
   light_enable(false);
 }
 
-// Another window is going over the chat (a menu, say): put the keyboard away, keeping the draft.
-static void main_window_disappear(Window *window) {
-  close_touch_keyboard();
-}
-
 static void init(void) {
   s_chats = calloc(MAX_CHATS, sizeof(Chat));
   s_messages = calloc(MAX_MESSAGES, sizeof(Message));
-  s_pending_text = calloc(1, MAX_TEXT);
-  s_canned = calloc(MAX_CANNED, CANNED_TEXT_LEN);
-  update_canned_replies("Yes|No|On my way|Call you later|Thanks");
-#if TOUCH_KEYBOARD_AVAILABLE
-  s_kb_draft = calloc(1, TOUCH_KEYBOARD_MAX_TEXT);
-#endif
   appearance_load();
   s_view_state = ViewStateChatList;
   s_selected_message = -1;
@@ -7177,19 +6398,16 @@ static void init(void) {
   window_set_window_handlers(s_main_window, (WindowHandlers) {
     .load = main_window_load,
     .appear = main_window_appear,
-    .disappear = main_window_disappear,
     .unload = main_window_unload
   });
   window_stack_push(s_main_window, true);
-#if TOUCH_KEYBOARD_AVAILABLE
-  if (keyboard_is_supported()) {
-    touch_service_subscribe(touch_handler, NULL);
-    // Let PebbleOS's touch navigation drive pop-up menus. Pebblegram's
-    // own screens use its own gestures instead, so
-    // the system bridge is switched off for those windows.
-    app_touch_navigation_enable(true);
-    window_set_touch_bridge_disabled(s_main_window, true);
-  }
+#if TOUCH_AVAILABLE
+  touch_service_subscribe(touch_handler, NULL);
+  // Let PebbleOS's touch navigation drive pop-up menus. Pebblegram's
+  // own screens use its own gestures instead, so
+  // the system bridge is switched off for those windows.
+  app_touch_navigation_enable(true);
+  window_set_touch_bridge_disabled(s_main_window, true);
 #endif
   s_startup_wake_timer = app_timer_register(PHONE_WAKE_DELAY_MS, startup_wake_timer_callback, NULL);
 }
@@ -7213,10 +6431,8 @@ static void deinit(void) {
   free_image_transfer_buffer();
   free_avatar_transfer_buffer();
   free_full_text_body();
-#if TOUCH_KEYBOARD_AVAILABLE
-  if (keyboard_is_supported()) {
-    touch_service_unsubscribe();
-  }
+#if TOUCH_AVAILABLE
+  touch_service_unsubscribe();
 #endif
   window_destroy(s_main_window);
 }

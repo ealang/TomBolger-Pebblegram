@@ -1,15 +1,14 @@
 # Pebblegram
 
-Pebblegram brings Telegram to Pebble watches with a PebbleKit JS Telegram client. The watch app gives you a fast inbox, readable message threads, inline photo previews, canned replies, and dictation replies without a separate companion service.
+Pebblegram brings Telegram to Pebble watches with a PebbleKit JS Telegram client. The watch app gives you a fast inbox, readable message threads, inline photo previews, and voice replies without a separate companion service.
 
 ![Chat list](store/screenshots/01-emery-chat-list.png)
 ![Messages](store/screenshots/02-emery-messages.png)
 ![Photo message](store/screenshots/03-emery-photo-message.png)
-![Actions](store/screenshots/04-emery-action-list.png)
 
 ## Download
 
-- [Download Pebblegram 3.9 PBW](https://github.com/TomBolger/Pebblegram/releases/download/v3.9.0/Pebblegram.pbw)
+- [Download upstream Pebblegram 3.9 PBW](https://github.com/TomBolger/Pebblegram/releases/download/v3.9.0/Pebblegram.pbw)
 
 ## What It Does
 
@@ -17,20 +16,17 @@ Pebblegram brings Telegram to Pebble watches with a PebbleKit JS Telegram client
 - Opens one-on-one chats, regular groups, and pinned/foldered chat lists
 - Displays incoming and outgoing chat bubbles
 - Loads inline photo previews, GIF/video still previews, and text link previews
-- Sends replies with Pebble dictation
-- Types messages, replies and edits with an on-screen keyboard on touch watches (Pebble Time 2, Round 2)
+- Opens full messages with a tap or short Select, and starts a voice quote reply with a long press or hold on Select
+- Composes directly by voice: live transcription on Emery and Gabbro, system dictation on the other supported watches
 - Supports tap, hold, drag and swipe-back touch gestures on touch watches
-- Sends configurable canned replies
-- Sends emoji replies
-- Sends, updates, and removes Telegram reactions
-- Replies to, forwards, edits, and deletes messages from the watch
+- Displays existing Telegram reactions and reply context
 - Loads older messages on demand
 - Keeps open chats and the chat list refreshed while the app is running
 - Supports Basalt, Diorite, Flint (Pebble 2 Duo), Emery, and Gabbro builds
 - Includes a black-and-white optimized Diorite image path
 - Includes a circular layout for Gabbro: avatars and text follow the curve of the screen
 
-## Changes Since 3.5
+## Upstream Release Notes (3.5 to 3.9)
 
 Pebblegram 3.9 fixes login and reply bugs, makes photos sharp and reliable, adds an Appearance settings page with themes, colours and text sizes, and adds much wider emoji support. The on-screen keyboard is back with word suggestions, autocorrect and swipe typing, drafts sync with Telegram, and the Pebble Round 2 layout now follows its circular screen.
 

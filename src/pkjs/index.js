@@ -2,7 +2,6 @@ var MessageKeys = require('message_keys');
 var pgjsBackend = require('./pgjs/backend');
 var qrCode = require('./pgjs/qr');
 var watchEmoji = require('./pgjs/emoji');
-var draftSync = require('./pgjs/drafts');
 var Clay = require('@rebble/clay');
 var appearance = require('./config');
 var voice = require('./voice');
@@ -78,15 +77,6 @@ var MESSAGE_FETCH_TIMEOUT_MS = 25000;
 var MESSAGE_CACHE_ORDER_KEY = 'pebblegram.messageCache.v4.order';
 var MESSAGE_CACHE_PREFIX = 'pebblegram.messageCache.v4.';
 
-function getSetting(name, fallback) {
-  var value = localStorage.getItem(name);
-  return value === null || value === '' ? fallback : value;
-}
-
-function cannedReplies() {
-  return getSetting('cannedReplies', 'Yes|No|On my way|Call you later|Thanks');
-}
-
 function settingsPageUrl() {
   return activePgjs().settingsPageUrl(TELEGRAM_SETTINGS_PAGE_URL);
 }
@@ -135,7 +125,6 @@ function sendSavedAppearance() {
 function activePgjs() {
   if (!pgjs) {
     pgjs = pgjsBackend.create({
-      cannedReplies: cannedReplies,
       status: status,
       qr: showQr
     });
@@ -411,13 +400,6 @@ function status(text) {
   var payload = {};
   payload[MessageKeys.Type] = 'status';
   payload[MessageKeys.Status] = text;
-  sendToWatch(payload);
-}
-
-function sendSettings() {
-  var payload = {};
-  payload[MessageKeys.Type] = 'settings';
-  payload[MessageKeys.CannedReplies] = cannedReplies();
   sendToWatch(payload);
 }
 
@@ -1229,29 +1211,7 @@ function sendFullMessageText(chatId, messageId) {
   var payload = {};
   payload[MessageKeys.Type] = 'message_context';
   payload[MessageKeys.MessageId] = clampText(messageId, 23);
-  payload[MessageKeys.Sender] = '';
   payload[MessageKeys.Text] = watchText(message ? message.text : 'Message not loaded', MAX_CONTEXT_VIEW_TEXT, true);
-  sendToWatch(payload);
-}
-
-function sendMessageContext(chatId, messageId) {
-  var message = storedMessage(chatId, messageId);
-  var payload = {};
-  var title = 'Reply';
-  var text = 'Message not loaded';
-  if (message) {
-    if (message.reply_text || message.reply_sender) {
-      title = message.reply_sender || 'Reply';
-      text = message.reply_text || 'Message';
-    } else if (message.forward_text || message.forward_sender) {
-      title = 'Fwd from ' + (message.forward_sender || 'Forwarded');
-      text = message.forward_text || 'Message';
-    }
-  }
-  payload[MessageKeys.Type] = 'message_context';
-  payload[MessageKeys.MessageId] = clampText(messageId, 23);
-  payload[MessageKeys.Sender] = clampText(title, 35);
-  payload[MessageKeys.Text] = watchText(text, MAX_CONTEXT_VIEW_TEXT);
   sendToWatch(payload);
 }
 
@@ -1330,21 +1290,9 @@ function updateChatId(update) {
     idPart(update && (update.userId || update.chatId || update.channelId));
 }
 
-var drafts = draftSync.create({
-  backend: activePgjs,
-  send: sendToWatch,
-  keys: MessageKeys,
-  isOpen: function(chatId) {
-    return currentChatId === chatId;
-  },
-  clamp: clampUtf8Bytes,
-  log: debugLog,
-  now: Date.now
-});
-
 function handleTelegramUpdate(update) {
   var chatId = updateChatId(update);
-  if (drafts.onUpdate(update, chatId)) {
+  if (update && update.className === 'UpdateDraftMessage') {
     // The chat list preview shows drafts, so it needs a refresh too.
     if (currentChatId) {
       chatListStale = true;
@@ -1406,7 +1354,6 @@ function runPostFirstPaintWork(chats) {
   }
   if (!postFirstPaintStarted) {
     postFirstPaintStarted = true;
-    sendSettings();
     startConnectionKeepalive();
     startTelegramUpdates();
   }
@@ -1495,7 +1442,6 @@ function getMessages(chatId) {
   cancelQueuedAvatarTransfers();
   cancelQueuedImageTransfers();
   if (sendStoredMessages(chatId)) {
-    drafts.sendOpenChatDraft(chatId);
     return;
   }
   if (messageLoadPromises[key]) {
@@ -1510,7 +1456,6 @@ function getMessages(chatId) {
     currentChatSignature = messageSignature(messages || []);
     markRead(chatId);
     sendMessageRows(messages || [], chatId, 'initial');
-    drafts.sendOpenChatDraft(chatId);
     warmChatHistory(chatId);
   }).catch(function(err) {
     delete messageLoadPromises[key];
@@ -1579,53 +1524,6 @@ function refreshOpenChat() {
   });
 }
 
-function verifyReaction(chatId, messageId, token) {
-  if (typeof activePgjs().message !== 'function') {
-    return Promise.resolve(false);
-  }
-  return withTimeout(activePgjs().message(chatId, messageId),
-                     'reaction verify timed out', MESSAGE_FETCH_TIMEOUT_MS).then(function(message) {
-    var existing;
-    var merged;
-    if (!message) {
-      return false;
-    }
-    mergeHistoryMessages(chatId, [message]);
-    existing = messageStore[chatId] || [];
-    merged = mergeMessages(existing, [message], false, false);
-    if (merged.changed) {
-      messageStore[chatId] = merged.messages;
-      savePersistentMessages(chatId, messageStore[chatId]);
-      sendMessagePatches(chatId, [message]);
-    }
-    return reactionApplied(message, token);
-  }).catch(function(err) {
-    debugLog('Reaction verify failed: ' + (err && err.message ? err.message : err));
-    return false;
-  });
-}
-
-function retryReactionAfterError(chatId, messageId, token, originalError) {
-  setTimeout(function() {
-    activePgjs().sendReaction(chatId, messageId, token).then(function() {
-      var payload = {};
-      payload[MessageKeys.Type] = 'reacted';
-      sendToWatch(payload);
-      refreshOpenChat();
-    }).catch(function(retryErr) {
-      verifyReaction(chatId, messageId, token).then(function(applied) {
-        var payload = {};
-        if (applied) {
-          payload[MessageKeys.Type] = 'reacted';
-          sendToWatch(payload);
-        } else {
-          promiseError('Reaction failed', retryErr || originalError);
-        }
-      });
-    });
-  }, 700);
-}
-
 function leaveChat(chatId) {
   if (!chatId || currentChatId === chatId) {
     currentChatId = null;
@@ -1660,34 +1558,6 @@ function messageSignature(messages) {
   return (messages || []).map(singleMessageSignature).join('~');
 }
 
-var REACTION_TOKENS = {
-  like: '\ud83d\udc4d', heart: '\u2764', laugh: '\ud83e\udd23', wow: '\ud83d\ude31',
-  sad: '\ud83d\ude22', angry: '\ud83d\ude21', smile_open: '\ud83d\ude01', smile_eyes: '\ud83d\ude01',
-  cry_loud: '\ud83d\ude2d', fire: '\ud83d\udd25', party: '\ud83c\udf89', star_struck: '\ud83e\udd29',
-  smiling_hearts: '\ud83e\udd70', symbols_mouth: '\ud83e\udd2c', clap: '\ud83d\udc4f', grin: '\ud83d\ude01',
-  think: '\ud83e\udd14', eyes: '\ud83d\udc40', love: '\ud83d\ude0d', kiss: '\ud83d\ude18',
-  blush: '\ud83d\ude33', grimace: '\ud83d\ude2c', neutral: '\ud83d\ude10', angel: '\ud83d\ude07',
-  devil: '\ud83d\ude08', pray: '\ud83d\ude4f', dislike: '\ud83d\udc4e', ok: '\ud83d\udc4c',
-  broken_heart: '\ud83d\udc94', kiss_mark: '\ud83d\udc8b', poop: '\ud83d\udca9', sick: '\ud83e\udd2e',
-  sleep: '\ud83d\ude34', cool: '\ud83d\ude0e'
-};
-
-function reactionGlyph(token) {
-  // The watch sends either a legacy name ("like") or the emoji itself.
-  if (REACTION_TOKENS.hasOwnProperty(token)) {
-    return REACTION_TOKENS[token];
-  }
-  return token && /[^\x00-\x7f]/.test(token) ? token : '';
-}
-
-function reactionApplied(message, token) {
-  var reactions = (message && message.reactions) || '';
-  var glyph = reactionGlyph(token);
-  if (token === 'remove') {
-    return reactions === '';
-  }
-  return !!(glyph && reactions.indexOf(glyph) !== -1);
-}
 
 function markRead(chatId) {
   activePgjs().markRead(chatId).catch(function(err) {
@@ -1814,7 +1684,6 @@ function sendMessage(chatId, text, replyTo) {
     error('Send failed: the watch sent an empty message.');
     return;
   }
-  drafts.sent(chatId);
   timed('send message ' + chatId, activePgjs().sendMessage(chatId, text, replyTo)).then(function() {
     var payload = {};
     payload[MessageKeys.Type] = 'sent';
@@ -1822,48 +1691,6 @@ function sendMessage(chatId, text, replyTo) {
     refreshOpenChat();
   }).catch(function(err) {
     promiseError('Send failed', err);
-  });
-}
-
-function deleteMessage(chatId, messageId) {
-  timed('delete message ' + chatId, activePgjs().deleteMessage(chatId, messageId)).then(function() {
-    var payload = {};
-    removeChatCache(chatId);
-    payload[MessageKeys.Type] = 'deleted';
-    payload[MessageKeys.MessageId] = String(messageId || '');
-    sendToWatch(payload);
-  }).catch(function(err) {
-    promiseError('Delete failed', err);
-  });
-}
-
-function editMessage(chatId, messageId, text) {
-  timed('edit message ' + chatId, activePgjs().editMessage(chatId, messageId, text)).then(function() {
-    var payload = {};
-    payload[MessageKeys.Type] = 'edited';
-    sendToWatch(payload);
-    refreshOpenChat();
-  }).catch(function(err) {
-    promiseError('Edit failed', err);
-  });
-}
-
-function sendReaction(chatId, messageId, token) {
-  timed('send reaction ' + chatId, activePgjs().sendReaction(chatId, messageId, token)).then(function() {
-    var payload = {};
-    payload[MessageKeys.Type] = 'reacted';
-    sendToWatch(payload);
-    refreshOpenChat();
-  }).catch(function(err) {
-    verifyReaction(chatId, messageId, token).then(function(applied) {
-      var payload = {};
-      if (applied) {
-        payload[MessageKeys.Type] = 'reacted';
-        sendToWatch(payload);
-      } else {
-        retryReactionAfterError(chatId, messageId, token, err);
-      }
-    });
   });
 }
 
@@ -2083,7 +1910,7 @@ Pebble.addEventListener('ready', function() {
     sendToWatch(pendingQr);
     pendingQr = null;
   }
-  debugLog('Pebblegram JS ready, backend=pgjs, canned=' + cannedReplies());
+  debugLog('Pebblegram JS ready, backend=pgjs');
   prewarmPhoneBackend();
   getChats(false);
 });
@@ -2094,10 +1921,9 @@ Pebble.addEventListener('appmessage', function(event) {
   var text = payloadValue(event.payload, 'Text');
   var replyTo = payloadValue(event.payload, 'ReplyTo');
   var messageId = payloadValue(event.payload, 'MessageId');
-  var editMessageId = payloadValue(event.payload, 'EditMessageId');
 
   var voiceSession = payloadValue(event.payload, 'VoiceSession');
-  if (command === 'voice_begin' || command === 'voice_cancel' || command === 'voice_finish' || command === 'voice_send' || command === 'voice_edit') {
+  if (command === 'voice_begin' || command === 'voice_cancel' || command === 'voice_finish' || command === 'voice_send') {
     pruneQueuedPayloads(function(payload) {
       var type = String(payloadType(payload));
       if (type.indexOf('voice_') !== 0) return false;
@@ -2109,12 +1935,10 @@ Pebble.addEventListener('appmessage', function(event) {
   if (voice.handleCommand(command, voiceSession)) {
     return;
   }
-  if (command === 'voice_send' || command === 'voice_edit') {
+  if (command === 'voice_send') {
     var transcript = voice.takeFinal(voiceSession);
     if (!transcript) {
       status('Voice draft is no longer available');
-    } else if (command === 'voice_edit') {
-      editMessage(chatId, editMessageId, transcript);
     } else {
       sendMessage(chatId, transcript, replyTo);
     }
@@ -2138,22 +1962,12 @@ Pebble.addEventListener('appmessage', function(event) {
     prefetchOlderMessages(chatId, messageId);
   } else if (command === 'prefetch_newer_messages') {
     prefetchNewerMessages(chatId, messageId);
-  } else if (command === 'get_context') {
-    sendMessageContext(chatId, messageId);
   } else if (command === 'get_message_text') {
     sendFullMessageText(chatId, messageId);
   } else if (command === 'leave_chat') {
     leaveChat(chatId);
   } else if (command === 'send_message') {
     sendMessage(chatId, text, replyTo);
-  } else if (command === 'save_draft') {
-    drafts.save(chatId, text, replyTo);
-  } else if (command === 'delete_message') {
-    deleteMessage(chatId, messageId);
-  } else if (command === 'edit_message') {
-    editMessage(chatId, editMessageId || messageId, text);
-  } else if (command === 'send_reaction') {
-    sendReaction(chatId, messageId, text);
   } else if (command === 'archive_chat') {
     chatAction('archiveChat', chatId);
   } else if (command === 'delete_chat') {
@@ -2192,10 +2006,6 @@ Pebble.addEventListener('webviewclosed', function(event) {
 
   stopCountdown();
   activePgjs().applySettings(data);
-  if (data.cannedReplies) {
-    localStorage.setItem('cannedReplies', data.cannedReplies);
-  }
-  sendSettings();
   chatLoadPromise = null;
   status('Requesting Telegram login...');
   timed('telegram login', activePgjs().ready()).then(function() {

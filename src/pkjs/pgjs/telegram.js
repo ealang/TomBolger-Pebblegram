@@ -1,6 +1,5 @@
 var auth = require('./auth');
 var gram = require('./gramjs.bundle');
-var drafts = require('./drafts');
 var codecs = null;
 var readOutboxByChatId = {};
 var MEDIA_DOWNLOAD_TIMEOUT_MS = 3000;
@@ -140,10 +139,6 @@ function messageText(message) {
   return message.message || message.text || '';
 }
 
-function hasPhoto(message) {
-  return !!messagePhoto(message);
-}
-
 function objectName(value) {
   return value && (value.className || value.classType || value.constructorName || (value.constructor && value.constructor.name) || '');
 }
@@ -188,10 +183,6 @@ function photoDimensions(message) {
     return {width: width, height: height};
   }
   return null;
-}
-
-function isTallDimensions(dimensions) {
-  return dimensions && dimensions.width > 0 && dimensions.height / dimensions.width >= 1.85;
 }
 
 function validMediaBytes(bytes) {
@@ -1345,9 +1336,9 @@ function dialogRows(dialogs, folderName, folderOrder) {
       }
       return null;
     }
-    var draft = drafts.parseDraft(dialog.dialog && dialog.dialog.draft);
-    if (draft.text) {
-      preview = 'Draft: ' + draft.text;
+    var draft = dialog.dialog && dialog.dialog.draft;
+    if (draft && typeof draft.message === 'string' && draft.message) {
+      preview = 'Draft: ' + draft.message;
     }
     if (folderName) {
       preview = '[' + folderName + '] ' + preview;
@@ -1473,97 +1464,6 @@ function sendMessage(chatId, text, replyTo) {
     }
     options.clearDraft = true;
     return client.sendMessage(chatId, options);
-  });
-}
-
-function getDraft(chatId) {
-  return auth.getClient().then(function(client) {
-    return inputPeer(client, chatId).then(function(peer) {
-      return client.invoke(new gram.Api.messages.GetPeerDialogs({
-        peers: [new gram.Api.InputDialogPeer({peer: peer})]
-      }));
-    });
-  }).then(function(result) {
-    var dialog = result && result.dialogs && result.dialogs[0];
-    return drafts.parseDraft(dialog && dialog.draft);
-  });
-}
-
-// An empty text clears the draft.
-function saveDraft(chatId, text, replyTo) {
-  return auth.getClient().then(function(client) {
-    return inputPeer(client, chatId).then(function(peer) {
-      var request = {peer: peer, message: text};
-      if (text && replyTo) {
-        request.replyTo = new gram.Api.InputReplyToMessage({replyToMsgId: parseInt(replyTo, 10)});
-      }
-      return client.invoke(new gram.Api.messages.SaveDraft(request));
-    });
-  });
-}
-
-function deleteMessage(chatId, messageId) {
-  return auth.getClient().then(function(client) {
-    return client.deleteMessages(chatId, [parseInt(messageId, 10) || messageId], {revoke: true});
-  });
-}
-
-function editMessage(chatId, messageId, text) {
-  return auth.getClient().then(function(client) {
-    return client.editMessage(chatId, {
-      message: parseInt(messageId, 10) || messageId,
-      text: text
-    });
-  });
-}
-
-var REACTION_TOKENS = {
-  like: '\ud83d\udc4d', heart: '\u2764', laugh: '\ud83e\udd23', wow: '\ud83d\ude31',
-  sad: '\ud83d\ude22', angry: '\ud83d\ude21', smile_open: '\ud83d\ude01', smile_eyes: '\ud83d\ude01',
-  cry_loud: '\ud83d\ude2d', fire: '\ud83d\udd25', party: '\ud83c\udf89', star_struck: '\ud83e\udd29',
-  smiling_hearts: '\ud83e\udd70', symbols_mouth: '\ud83e\udd2c', clap: '\ud83d\udc4f', grin: '\ud83d\ude01',
-  think: '\ud83e\udd14', eyes: '\ud83d\udc40', love: '\ud83d\ude0d', kiss: '\ud83d\ude18',
-  blush: '\ud83d\ude33', grimace: '\ud83d\ude2c', neutral: '\ud83d\ude10', angel: '\ud83d\ude07',
-  devil: '\ud83d\ude08', pray: '\ud83d\ude4f', dislike: '\ud83d\udc4e', ok: '\ud83d\udc4c',
-  broken_heart: '\ud83d\udc94', kiss_mark: '\ud83d\udc8b', poop: '\ud83d\udca9', sick: '\ud83e\udd2e',
-  sleep: '\ud83d\ude34', cool: '\ud83d\ude0e'
-};
-
-function reactionEmoticon(token) {
-  // The watch sends either a legacy name ("like") or the emoji itself.
-  if (REACTION_TOKENS.hasOwnProperty(token)) {
-    return REACTION_TOKENS[token];
-  }
-  return token && /[^\x00-\x7f]/.test(token) ? token : '';
-}
-
-function sendReaction(chatId, messageId, token) {
-  return auth.getClient().then(function(client) {
-    return inputPeer(client, chatId).then(function(peer) {
-      var emoticon = reactionEmoticon(token);
-      var request = {
-        peer: peer,
-        msgId: parseInt(messageId, 10) || messageId,
-        addToRecent: true
-      };
-      if (token !== 'remove') {
-        if (!emoticon) {
-          throw new Error('unsupported reaction');
-        }
-        request.reaction = [new gram.Api.ReactionEmoji({emoticon: emoticon})];
-      }
-      return client.invoke(new gram.Api.messages.SendReaction(request));
-    });
-  });
-}
-
-function message(chatId, messageId) {
-  return auth.getClient().then(function(client) {
-    return client.getMessages(chatId, {ids: [parseInt(messageId, 10) || messageId]}).then(function(rows) {
-      return normalizeMessageRows(client, chatId, rows || [], readOutboxByChatId[chatId] || 0).then(function(normalized) {
-        return normalized && normalized[0] ? normalized[0] : null;
-      });
-    });
   });
 }
 
@@ -1727,12 +1627,6 @@ module.exports = {
   newerMessages: newerMessages,
   keepalive: keepalive,
   sendMessage: sendMessage,
-  getDraft: getDraft,
-  saveDraft: saveDraft,
-  editMessage: editMessage,
-  sendReaction: sendReaction,
-  message: message,
-  deleteMessage: deleteMessage,
   markRead: markRead,
   archiveChat: archiveChat,
   deleteChat: deleteChat,

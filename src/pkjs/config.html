@@ -76,9 +76,6 @@
       min-height: 92px;
       resize: vertical;
     }
-    .reply-row {
-      margin-top: 8px;
-    }
     .hint {
       margin-top: 6px;
       color: #64748b;
@@ -166,10 +163,6 @@
     <button id="qrLogin" class="inline" type="button">Log in with QR code</button>
     <div id="qrHint" class="hint">No phone number and no login code. The watch shows a QR code. In Telegram: Settings, Devices, Link Desktop Device, then scan the watch. This also works after Telegram says the code went to another app.</div>
 
-    <label>Canned replies</label>
-    <div id="cannedReplies"></div>
-    <button id="addReply" class="inline" type="button">Add a canned message</button>
-
     <div class="row">
       <button id="reset" class="secondary" type="button">Log out</button>
       <button id="save" type="button">Save</button>
@@ -216,11 +209,8 @@
     var passwordOptional = document.getElementById('passwordOptional');
     var passwordHint = document.getElementById('passwordHint');
     var password = document.getElementById('password');
-    var cannedReplies = document.getElementById('cannedReplies');
-    var addReply = document.getElementById('addReply');
     var statusLine = document.getElementById('status');
     var resetSession = false;
-    var maxReplies = 10;
 
     apiId.value = query.apiId || '';
     if (query.hasApiHash === '1') {
@@ -256,39 +246,6 @@
       passwordOptional.hidden = true;
       passwordHint.textContent = 'Telegram requires your two-step password. Enter it and Save again.';
       setQrVisible(false);
-    }
-
-    function replyValues() {
-      return Array.prototype.map.call(cannedReplies.querySelectorAll('input'), function(input) {
-        return input.value.trim();
-      }).filter(function(value) {
-        return value.length > 0;
-      });
-    }
-
-    function updateAddButton() {
-      addReply.disabled = cannedReplies.querySelectorAll('input').length >= maxReplies;
-    }
-
-    function addReplyField(value) {
-      if (cannedReplies.querySelectorAll('input').length >= maxReplies) {
-        return;
-      }
-      var input = document.createElement('input');
-      input.className = 'reply-row';
-      input.type = 'text';
-      input.maxLength = 39;
-      input.placeholder = 'Canned message';
-      input.value = value || '';
-      cannedReplies.appendChild(input);
-      updateAddButton();
-    }
-
-    (query.cannedReplies || 'Yes|No|On my way|Call you later|Thanks').split('|').slice(0, maxReplies).forEach(function(value) {
-      addReplyField(value);
-    });
-    while (cannedReplies.querySelectorAll('input').length < 5) {
-      addReplyField('');
     }
 
     if (query.hasSession === '1') {
@@ -335,7 +292,6 @@
         mode: 'pgjs',
         apiId: apiId.value.trim(),
         loginMethod: 'qr',
-        cannedReplies: replyValues().join('|'),
         resetSession: resetSession
       };
       if (apiHash.value.trim()) {
@@ -352,16 +308,11 @@
       closeWith(data);
     });
 
-    addReply.addEventListener('click', function() {
-      addReplyField('');
-    });
-
     document.getElementById('save').addEventListener('click', function() {
       var data = {
         mode: 'pgjs',
         apiId: apiId.value.trim(),
         phone: phone.value.trim(),
-        cannedReplies: replyValues().join('|'),
         resetSession: resetSession
       };
       if (!codeBlock.hidden) {

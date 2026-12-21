@@ -43,7 +43,6 @@
       "IsUnread",
       "UnreadCount",
       "BridgeUrl",
-      "CannedReplies",
       "Status",
       "Error",
       "ImageToken",
@@ -53,7 +52,6 @@
       "ImageWidth",
       "ImageHeight",
       "Reactions",
-      "EditMessageId",
       "ReplySender",
       "ReplyText",
       "ForwardSender",
@@ -154,7 +152,6 @@
     "upng-js": "2.1.0"
   },
   "dependencies": {
-    "@rebble/clay": "^1.1.0",
-    "pebble-keyboard": "git+https://github.com/TomBolger/pebble-keyboard.git"
+    "@rebble/clay": "^1.1.0"
   }
 }

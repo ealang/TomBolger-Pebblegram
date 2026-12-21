@@ -30,8 +30,7 @@ function create(options) {
         '&phone=' + encodeURIComponent(state.phone) +
         '&hasSession=' + encodeURIComponent(state.hasSession ? '1' : '0') +
         '&authStage=' + encodeURIComponent(state.authStage || '') +
-        '&loginMethod=' + encodeURIComponent(state.loginMethod || '') +
-        '&cannedReplies=' + encodeURIComponent(options.cannedReplies());
+        '&loginMethod=' + encodeURIComponent(state.loginMethod || '');
     },
     hasSession: function() {
       return auth.authState().hasSession;
@@ -81,24 +80,6 @@ function create(options) {
     },
     sendMessage: function(chatId, text, replyTo) {
       return telegramApi().sendMessage(chatId, text, replyTo);
-    },
-    getDraft: function(chatId) {
-      return telegramApi().getDraft(chatId);
-    },
-    saveDraft: function(chatId, text, replyTo) {
-      return telegramApi().saveDraft(chatId, text, replyTo);
-    },
-    editMessage: function(chatId, messageId, text) {
-      return telegramApi().editMessage(chatId, messageId, text);
-    },
-    sendReaction: function(chatId, messageId, token) {
-      return telegramApi().sendReaction(chatId, messageId, token);
-    },
-    message: function(chatId, messageId) {
-      return telegramApi().message(chatId, messageId);
-    },
-    deleteMessage: function(chatId, messageId) {
-      return telegramApi().deleteMessage(chatId, messageId);
     },
     markRead: function(chatId) {
       return telegramApi().markRead(chatId);
