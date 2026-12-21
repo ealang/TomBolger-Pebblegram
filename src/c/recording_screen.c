@@ -74,12 +74,14 @@ static void prv_advance_preview(size_t bytes) {
 }
 
 void recording_screen_layout(void) {
-  if (!s_live_layer) return;
+  // Keep the last preview on screen while the phone finalizes. The final
+  // chunks replace the backing transcript, so don't lay it out again here.
+  if (!s_live_layer || s_finishing) return;
   Layer *layer = text_layer_get_layer(s_live_layer);
   GRect frame = prv_live_frame();
   layer_set_frame(layer, frame);
-  if (s_finishing || !s_text.length) {
-    text_layer_set_text(s_live_layer, s_finishing ? "Finishing..." : s_hint);
+  if (!s_text.length) {
+    text_layer_set_text(s_live_layer, s_hint);
     return;
   }
 
@@ -127,7 +129,6 @@ static void prv_finish_timeout(void *context) {
 void recording_screen_request_stop(void) {
   if (!s_window || s_finishing) return;
   s_finishing = true;
-  recording_screen_layout();
   s_finish_timer = app_timer_register(FINISH_TIMEOUT_MS, prv_finish_timeout, NULL);
   if (!s_finish_timer) {
     prv_finish(RecordingError, "Could not wait for the transcript.");
