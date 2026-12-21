@@ -463,6 +463,8 @@ static bool s_native_deferred_dictation;
 static int s_native_deferred_keyboard = -1;
 static char s_native_deferred_keyboard_target[MAX_ID];
 static char s_full_text_title[MAX_SENDER + 10];
+static char s_full_text_message_id[MAX_ID];
+static char s_full_text_meta[MAX_META];
 static char *s_full_text_body;
 
 // Long voice messages replace Pebble dictation where the watch can stream its
@@ -635,8 +637,6 @@ static int find_message_index_by_id(const char *id);
 static void remove_message_at(int index);
 static void set_chat_scroll_offset(int offset, bool animated);
 static GRect compose_rect_for_bounds(GRect bounds);
-static bool selected_message_is_truncated(void);
-static bool selected_message_has_context(void);
 static bool has_selected_message(void);
 static bool compose_target_is_selected(void);
 static void recalc_message_layout(void);
@@ -4687,20 +4687,6 @@ static bool compose_target_is_selected(void) {
   return s_at_newest && s_selected_message == s_message_count;
 }
 
-static bool selected_message_is_truncated(void) {
-  return has_selected_message() &&
-         (int)strlen(s_messages[s_selected_message].text) > MESSAGE_PREVIEW_TEXT;
-}
-
-static bool selected_message_has_context(void) {
-  return has_selected_message() && message_has_context(&s_messages[s_selected_message]);
-}
-
-static bool selected_message_context_is_forward(void) {
-  return selected_message_has_context() &&
-         strncmp(s_messages[s_selected_message].context, "Fwd from ", 9) == 0;
-}
-
 static void delete_selected_message(void) {
   if (s_selected_message < 0 || s_selected_message >= s_message_count) {
     return;
@@ -5729,14 +5715,13 @@ static void inbox_received_callback(DictionaryIterator *iter, void *context) {
 
   if (strcmp(type, "message_context") == 0) {
     char *incoming_message_id = tuple_cstring(iter, MESSAGE_KEY_MessageId);
-    if (!has_selected_message() || !incoming_message_id ||
-        strcmp(s_messages[s_selected_message].id, incoming_message_id) != 0) {
+    if (!s_full_text_body || !incoming_message_id ||
+        strcmp(s_full_text_message_id, incoming_message_id) != 0) {
       return;
     }
-    copy_cstr(s_full_text_title, sizeof(s_full_text_title), tuple_cstring(iter, MESSAGE_KEY_Sender));
-    if (s_full_text_body) {
-      copy_cstr(s_full_text_body, MAX_FULL_TEXT, tuple_cstring(iter, MESSAGE_KEY_Text));
-    }
+    const char *title = tuple_cstring(iter, MESSAGE_KEY_Sender);
+    if (title && *title) copy_cstr(s_full_text_title, sizeof(s_full_text_title), title);
+    copy_cstr(s_full_text_body, MAX_FULL_TEXT, tuple_cstring(iter, MESSAGE_KEY_Text));
     if (s_action_mode == ActionMenuFullText && s_full_text_context && s_action_layer) {
       s_full_text_scroll_offset = 0;
       layer_mark_dirty(s_action_layer);
@@ -5815,11 +5800,7 @@ static void close_action_window(void) {
 static int action_item_count(void) {
   switch (s_action_mode) {
     case ActionMenuMain:
-      if (!has_selected_message()) return 0;
-      return 4 +
-             (s_messages[s_selected_message].outgoing ? (keyboard_is_supported() ? 2 : 1) : 0) +
-             (selected_message_has_context() ? 1 : 0) +
-             (selected_message_is_truncated() ? 1 : 0);
+      return has_selected_message() ? 2 : 0;
     case ActionMenuChat:
       return 5;
     case ActionMenuCanned:
@@ -5850,29 +5831,22 @@ static void full_text_layer_update_proc(Layer *layer, GContext *ctx) {
   const char *text = "";
   const char *heading = NULL;
   const char *meta = NULL;
-  bool outgoing = false;
   GFont full_font = bubble_text_font(s_appearance.text_size);
   int pad = ROUND_UI ? 30 : 10;
   int text_w = bounds.size.w - (pad * 2);
   int header_h = ROUND_UI ? 50 : 30;
 
-  title[0] = '\0';
-  if (s_selected_message >= 0 && s_selected_message < s_message_count) {
+  // The message may no longer be the chat selection when this draws.
+  if (s_full_text_context && s_full_text_body) {
+    heading = s_full_text_title;
+    text = s_full_text_body;
+    meta = s_full_text_meta;
+  } else if (has_selected_message()) {
     Message *m = &s_messages[s_selected_message];
-    outgoing = m->outgoing;
-    meta = m->meta;
-    if (s_full_text_context && s_full_text_title[0]) {
-      copy_cstr(title, sizeof(title), s_full_text_title);
-      text = s_full_text_body ? s_full_text_body : "";
-    } else if (s_full_text_context) {
-      // "View Full Message": the full text arrives from the phone into the body.
-      copy_cstr(title, sizeof(title), m->outgoing ? "You" : (m->sender[0] ? m->sender : "Message"));
-      text = s_full_text_body ? s_full_text_body : m->text;
-    } else {
-      copy_cstr(title, sizeof(title), m->outgoing ? "You" : (m->sender[0] ? m->sender : "Message"));
-      text = m->text;
-    }
+    copy_cstr(title, sizeof(title), m->outgoing ? "You" : (m->sender[0] ? m->sender : "Message"));
     heading = title;
+    text = m->text;
+    meta = m->meta;
   }
 
   GSize text_size = graphics_text_layout_get_content_size(
@@ -5898,7 +5872,7 @@ static void full_text_layer_update_proc(Layer *layer, GContext *ctx) {
     }
     char time_text[8];
     time_text[0] = '\0';
-    if (!s_full_text_title[0] && meta) {
+    if (meta) {
       message_meta_time(meta, time_text, sizeof(time_text));
     }
     int time_w = time_text[0] ? text_width(time_text, font_14()) + 4 : 0;
@@ -5915,7 +5889,6 @@ static void full_text_layer_update_proc(Layer *layer, GContext *ctx) {
                          GTextOverflowModeFill, GTextAlignmentRight, NULL);
     }
   }
-  (void)outgoing;
 
   // Slim scroll indicator.
   if (max_scroll > 0 && !ROUND_UI) {
@@ -5946,16 +5919,6 @@ static bool native_add_action(ActionMenuLevel *level, const char *label,
                               ActionItem item, int index) {
   return action_menu_level_add_action(level, label, native_action_perform,
                                       native_action_data(item, index)) != NULL;
-}
-
-static void native_add_child(ActionMenuLevel *parent, ActionMenuLevel *child,
-                             const char *label) {
-  if (!child) {
-    return;
-  }
-  if (!action_menu_level_add_child(parent, child, label)) {
-    action_menu_hierarchy_destroy(child, NULL, NULL);
-  }
 }
 
 static void native_defer_action_mode(ActionMenuMode mode) {
@@ -6012,25 +5975,8 @@ static ActionMenuLevel *native_build_main_level(void) {
   ActionMenuLevel *level = action_menu_level_create((uint16_t)action_item_count());
   if (!level) return NULL;
 
+  native_add_action(level, "View Full Message", ActionItemFullText, -1);
   native_add_action(level, "Reply", ActionItemReplyDictate, -1);
-  native_add_child(level, native_create_reaction_level(), "React");
-  if (selected_message_has_context()) {
-    native_add_action(level, selected_message_context_is_forward() ? "View Forward" : "View Quote",
-                      ActionItemFullContext, -1);
-  }
-  if (s_messages[s_selected_message].outgoing) {
-    if (keyboard_is_supported()) {
-      native_add_action(level, "Edit by Keyboard", ActionItemEditKeyboard, -1);
-      native_add_action(level, "Edit by Voice", ActionItemEdit, -1);
-    } else {
-      native_add_action(level, "Edit Message", ActionItemEdit, -1);
-    }
-  }
-  if (selected_message_is_truncated()) {
-    native_add_action(level, "View Full Message", ActionItemFullText, -1);
-  }
-  native_add_action(level, "Delete Message", ActionItemDelete, -1);
-  native_add_action(level, "Go to Bottom", ActionItemGoToBottom, -1);
   return level;
 }
 
@@ -6212,10 +6158,14 @@ static void native_action_perform(ActionMenu *action_menu, const ActionMenuItem 
         show_status("Memory low");
         break;
       }
-      s_full_text_title[0] = '\0';
-      copy_cstr(s_full_text_body, MAX_FULL_TEXT, s_messages[s_selected_message].text);
+      Message *m = &s_messages[s_selected_message];
+      copy_cstr(s_full_text_message_id, sizeof(s_full_text_message_id), m->id);
+      copy_cstr(s_full_text_title, sizeof(s_full_text_title),
+                m->outgoing ? "You" : (m->sender[0] ? m->sender : "Message"));
+      copy_cstr(s_full_text_meta, sizeof(s_full_text_meta), m->meta);
+      copy_cstr(s_full_text_body, MAX_FULL_TEXT, m->text);
       send_command_with_status("get_message_text", s_current_chat_id, NULL, NULL,
-                               s_messages[s_selected_message].id, false);
+                               s_full_text_message_id, false);
       s_full_text_scroll_offset = 0;
       native_defer_action_mode(ActionMenuFullText);
       break;
@@ -6225,6 +6175,8 @@ static void native_action_perform(ActionMenu *action_menu, const ActionMenuItem 
         show_status("Memory low");
         break;
       }
+      s_full_text_meta[0] = '\0';
+      copy_cstr(s_full_text_message_id, sizeof(s_full_text_message_id), s_messages[s_selected_message].id);
       char body[MAX_CONTEXT_TEXT];
       message_context_strings(&s_messages[s_selected_message], s_full_text_title,
                               sizeof(s_full_text_title), body, sizeof(body));
