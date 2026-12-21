@@ -308,7 +308,6 @@ typedef enum {
   ActionMenuChat,
   ActionMenuCanned,
   ActionMenuConfirm,
-  ActionMenuReactionGrid,
   ActionMenuEmojiReplyGrid,
   ActionMenuFullText
 } ActionMenuMode;
@@ -318,7 +317,6 @@ typedef enum {
   ActionItemReplyCanned,
   ActionItemReplyEmoji,
   ActionItemEmoji,
-  ActionItemReact,
   ActionItemEdit,
   ActionItemDelete,
   ActionItemFullContext,
@@ -388,23 +386,6 @@ typedef struct {
   uint8_t wrap_n, wrap_w, wrap_lh;
   uint8_t wrap_end[WRAP_LINES];
 } Message;
-
-// Telegram standard reactions the watch can draw, most popular first, as NUL-separated items.
-// PebbleOS 4.29+ has a much larger emoji font than older firmware; the older one draws only
-// the items flagged in *_CLASSIC.
-static const char REACTION_CHOICES[] =
-  "👍\0" "❤\0" "🔥\0" "🥰\0" "👏\0" "😁\0" "🤔\0" "🤯\0"
-  "😱\0" "🤬\0" "😢\0" "🎉\0" "🤩\0" "🤮\0" "💩\0" "🙏\0"
-  "👌\0" "🕊\0" "🤡\0" "🥱\0" "🥴\0" "😍\0" "🐳\0" "🌚\0"
-  "🌭\0" "💯\0" "🤣\0" "⚡\0" "🍌\0" "🏆\0" "💔\0" "🤨\0"
-  "😐\0" "🍓\0" "🍾\0" "💋\0" "🖕\0" "😈\0" "😴\0" "😭\0"
-  "🤓\0" "👻\0" "👀\0" "🎃\0" "🙈\0" "😇\0" "😨\0" "🤝\0"
-  "✍\0" "🤗\0" "🫡\0" "🎅\0" "🎄\0" "☃\0" "💅\0" "🤪\0"
-  "🗿\0" "🆒\0" "💘\0" "🙉\0" "🦄\0" "😘\0" "💊\0" "🙊\0"
-  "😎\0" "👾\0" "🤷\0" "😡\0" "👎\0";
-static const uint32_t REACTION_CHOICES_CLASSIC[3] = {0x4621ff3bu, 0x2482e4e9u, 0x00000019u};  // bit n: item n is in the classic font
-#define REACTION_CHOICES_COUNT 69
-#define REACTION_CHOICES_CLASSIC_COUNT 34
 
 // Emoji offered as quick replies.
 static const char EMOJI_REPLY_CHOICES[] =
@@ -521,6 +502,7 @@ static char *s_pending_text;
 static char s_pending_edit_message_id[MAX_ID];
 static char s_pending_chat_command[24];
 static bool s_pending_send_as_reply;
+static char s_pending_voice_reply_id[MAX_ID];
 static KeyboardLayer *s_keyboard;  // the pebble-keyboard layer over the chat while it is open
 static char s_current_chat_id[MAX_ID];
 static bool s_leave_pending;  // leave_chat waits for the outbox (a draft save is going out)
@@ -4715,33 +4697,6 @@ static const char *emoji_choice_at(const char *list, const uint32_t *classic, in
   }
 }
 
-// The last reaction slot is "Remove".
-static int reaction_grid_count(void) {
-  return (emoji_fonts_expanded() ? REACTION_CHOICES_COUNT : REACTION_CHOICES_CLASSIC_COUNT) + 1;
-}
-
-static bool reaction_grid_is_remove(int index) {
-  return index == reaction_grid_count() - 1;
-}
-
-static const char *reaction_grid_glyph_at(int index) {
-  if (index < 0 || index >= reaction_grid_count()) {
-    return "";
-  }
-  if (reaction_grid_is_remove(index)) {
-    return "Remove";
-  }
-  return emoji_choice_at(REACTION_CHOICES, REACTION_CHOICES_CLASSIC, index);
-}
-
-// The phone accepts the emoji itself as the reaction token.
-static const char *reaction_grid_token_at(int index) {
-  if (index < 0 || index >= reaction_grid_count()) {
-    return "";
-  }
-  return reaction_grid_is_remove(index) ? "remove" : reaction_grid_glyph_at(index);
-}
-
 static int emoji_reply_count(void) {
   return emoji_fonts_expanded() ? EMOJI_REPLY_CHOICES_COUNT : EMOJI_REPLY_CHOICES_CLASSIC_COUNT;
 }
@@ -4751,14 +4706,6 @@ static const char *emoji_reply_glyph_at(int index) {
     return "";
   }
   return emoji_choice_at(EMOJI_REPLY_CHOICES, EMOJI_REPLY_CHOICES_CLASSIC, index);
-}
-
-static void send_selected_reaction(const char *token) {
-  if (!has_selected_message()) {
-    return;
-  }
-  show_status((token && strcmp(token, "remove") == 0) ? "Removing..." : "Reacting...");
-  send_command("send_reaction", s_current_chat_id, token, NULL, s_messages[s_selected_message].id);
 }
 
 static void send_selected_chat_action(const char *command) {
@@ -5933,19 +5880,6 @@ static ActionMenuLevel *native_create_emoji_level(bool as_reply) {
   return level;
 }
 
-static ActionMenuLevel *native_create_reaction_level(void) {
-  int count = reaction_grid_count();
-  ActionMenuLevel *level = action_menu_level_create((uint16_t)PG_MAX(1, count));
-  if (!level) {
-    return NULL;
-  }
-  action_menu_level_set_display_mode(level, ActionMenuLevelDisplayModeThin);
-  for (int i = 0; i < count; i++) {
-    native_add_action(level, reaction_grid_glyph_at(i), ActionItemReact, i);
-  }
-  return level;
-}
-
 static ActionMenuLevel *native_build_chat_level(void) {
   ActionMenuLevel *level = action_menu_level_create(5);
   if (!level) {
@@ -5978,8 +5912,6 @@ static ActionMenuLevel *native_build_action_level(ActionMenuMode mode) {
       return native_create_canned_level(s_pending_send_as_reply);
     case ActionMenuConfirm:
       return native_build_confirm_level();
-    case ActionMenuReactionGrid:
-      return native_create_reaction_level();
     case ActionMenuEmojiReplyGrid:
       return native_create_emoji_level(s_pending_send_as_reply);
     case ActionMenuFullText:
@@ -6090,11 +6022,6 @@ static void native_action_perform(ActionMenu *action_menu, const ActionMenuItem 
       if (index >= 0 && index < emoji_reply_count()) {
         send_text_message(emoji_reply_glyph_at(index), false);
         s_pending_send_as_reply = false;
-      }
-      break;
-    case ActionItemReact:
-      if (index >= 0 && index < reaction_grid_count()) {
-        send_selected_reaction(reaction_grid_token_at(index));
       }
       break;
     case ActionItemEdit:
@@ -6217,12 +6144,19 @@ static void show_action_window(ActionMenuMode mode) {
 static void dictation_callback(DictationSession *session, DictationSessionStatus status,
                                char *transcription, void *context) {
   if (status == DictationSessionStatusSuccess && transcription) {
-    if (s_pending_edit_message_id[0]) edit_selected_message(transcription);
-    else send_text_message(transcription, s_pending_send_as_reply);
-    s_pending_send_as_reply = false;
+    if (s_pending_edit_message_id[0]) {
+      edit_selected_message(transcription);
+    } else if (s_pending_voice_reply_id[0]) {
+      show_status("Sending...");
+      send_command("send_message", s_current_chat_id, transcription, s_pending_voice_reply_id, NULL);
+    } else {
+      send_text_message(transcription, s_pending_send_as_reply);
+    }
   } else {
     show_status("Dictation failed");
   }
+  s_pending_voice_reply_id[0] = '\0';
+  s_pending_send_as_reply = false;
 }
 
 static void start_system_dictation(void) {
@@ -6446,6 +6380,7 @@ static void voice_record_done(RecordingResult result, void *context) {
     voice_cmd_queue(send ? VoiceCmdSend : VoiceCmdCancel);
   }
   recording_text_clear(&result.text);
+  s_pending_voice_reply_id[0] = '\0';
   s_pending_edit_message_id[0] = '\0';
   s_pending_send_as_reply = false;
   if (result.status == RecordingError) {
@@ -6485,8 +6420,8 @@ static void voice_record(void) {
   s_voice_elapsed_ms = 0;
   copy_cstr(s_voice_chat, sizeof(s_voice_chat), s_current_chat_id);
   copy_cstr(s_voice_edit, sizeof(s_voice_edit), s_pending_edit_message_id);
-  const char *reply = s_pending_send_as_reply && has_selected_message() ?
-                      s_messages[s_selected_message].id : "";
+  const char *reply = s_pending_voice_reply_id[0] ? s_pending_voice_reply_id :
+      s_pending_send_as_reply && has_selected_message() ? s_messages[s_selected_message].id : "";
   copy_cstr(s_voice_reply, sizeof(s_voice_reply), reply);
   s_voice_cmd_pending = 0;
   cancel_timer(&s_voice_cmd_timer);
@@ -6585,7 +6520,19 @@ static void open_full_message(int index) {
 static void start_voice_compose(void) {
   s_pending_edit_message_id[0] = '\0';
   s_pending_chat_command[0] = '\0';
+  s_pending_voice_reply_id[0] = '\0';
   s_pending_send_as_reply = false;
+  start_dictation();
+}
+
+static void start_voice_reply(int index) {
+  if (index < 0 || index >= s_message_count || !s_messages[index].id[0]) return;
+  s_pending_edit_message_id[0] = '\0';
+  s_pending_chat_command[0] = '\0';
+  s_pending_send_as_reply = false;
+  // Keep the quoted message even if a refresh moves the chat selection.
+  copy_cstr(s_pending_voice_reply_id, sizeof(s_pending_voice_reply_id), s_messages[index].id);
+  vibes_short_pulse();
   start_dictation();
 }
 
@@ -6604,7 +6551,9 @@ static void main_select_click_handler(ClickRecognizerRef recognizer, void *conte
 }
 
 static void main_select_long_click_handler(ClickRecognizerRef recognizer, void *context) {
-  if (s_view_state == ViewStateChatList && !s_chats_loading && !s_loading_messages &&
+  if (s_view_state == ViewStateChat && has_selected_message()) {
+    start_voice_reply(s_selected_message);
+  } else if (s_view_state == ViewStateChatList && !s_chats_loading && !s_loading_messages &&
       s_chat_count > 0 && s_chat_menu) {
     MenuIndex index = menu_layer_get_selected_index(s_chat_menu);
     s_selected_chat = index.row;
@@ -6781,7 +6730,7 @@ static void main_back_click_handler(ClickRecognizerRef recognizer, void *context
 // Touch gestures for the whole app (Pebble Time 2 / Round 2).
 //   Chat list:  tap a chat to open it, hold for chat actions, drag to scroll.
 //   Chat:       drag to scroll, tap a message for its menu, hold a message to
-//               react, tap "Voice message" to record, swipe right to go back.
+//               reply by voice, tap "Voice message" to record, swipe right to go back.
 //   Full text:  drag to scroll, swipe right to close.
 // Buttons keep working exactly as before.
 // ---------------------------------------------------------------------------
@@ -6936,8 +6885,7 @@ static void touch_chat_hold(GRect bounds, GPoint point) {
   s_user_scrolled_messages = true;
   s_selected_message = index;
   mark_messages_dirty();
-  vibes_short_pulse();
-  show_action_window(ActionMenuReactionGrid);  // Hold a message to react.
+  start_voice_reply(index);
 }
 
 static void touch_chat_drag(int dy) {
