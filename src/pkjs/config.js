@@ -111,7 +111,7 @@ var config = [
       {
         type: 'text',
         defaultValue: 'On Pebble Time 2 and Round 2, Voice records for as long as you like (up to 10 minutes) ' +
-          'and OpenAI transcribes it, instead of Pebble dictation. It needs an OpenAI API key. ' +
+          'and shows a live transcript from OpenAI, instead of Pebble dictation. It needs an OpenAI API key. ' +
           'The key is kept on this phone only. Leave the field blank to keep the saved key; enter "none" to remove it.'
       },
       {
@@ -126,7 +126,7 @@ var config = [
         messageKey: 'OpenAiModel',
         label: 'Transcription model',
         defaultValue: '',
-        attributes: {placeholder: 'gpt-4o-transcribe', autocapitalize: 'off', autocorrect: 'off'}
+        attributes: {placeholder: 'gpt-live-transcribe', autocapitalize: 'off', autocorrect: 'off'}
       }
     ]
   },

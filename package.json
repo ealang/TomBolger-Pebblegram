@@ -69,7 +69,8 @@
       "ShowPhotos",
       "BigEmoji",
       "OpenAiKey",
-      "OpenAiModel"
+      "OpenAiModel",
+      "VoiceSession"
     ],
     "resources": {
       "media": [

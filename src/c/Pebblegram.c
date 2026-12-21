@@ -1,4 +1,5 @@
 #include <pebble.h>
+#include "recording_screen.h"
 #include <pebble-keyboard/pebble-keyboard.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -6410,24 +6411,20 @@ static void start_system_dictation(void) {
 
 // --- Long voice messages (prototype) ------------------------------------------
 //
-// A message is recorded by streaming the microphone to the phone
-// (src/pkjs/voice.js) instead of by Pebble dictation, so it can run for
-// minutes. The phone transcribes it with the OpenAI key from the settings page
-// and sends the text back; the screen shows it to be read, and Select sends it
-// the way a dictated message is sent. There is no falling back to dictation: when the
-// stream or the transcription cannot be had, the screen says why.
+// The reusable Recording window shows phone-side Realtime deltas. Pebblegram
+// owns mic/AppMessage, and only offers Send once the final draft is reviewed.
 
 #if VOICE_LONG_AVAILABLE
 #define VOICE_TICK_MS 250
 #define VOICE_START_TRIES 40             // about 10 s of asking for the stream
 #define VOICE_MAX_MS (10 * 60 * 1000)
-#define VOICE_TRANSCRIBE_TIMEOUT_MS 150000
+#define VOICE_TRANSCRIBE_TIMEOUT_MS 24000
 #define VOICE_CMD_TRIES 25
 
-typedef enum { VoiceRecording, VoiceTranscribing, VoiceReview, VoiceFailed } VoiceState;
-enum { VoiceCmdBegin, VoiceCmdFinish, VoiceCmdRetry, VoiceCmdCancel, VoiceCmdCount };
+typedef enum { VoiceTranscribing, VoiceReview, VoiceFailed } VoiceState;
+enum { VoiceCmdBegin, VoiceCmdFinish, VoiceCmdCancel, VoiceCmdCount };
 static const char *const VOICE_COMMANDS[VoiceCmdCount] = {
-  "voice_begin", "voice_finish", "voice_retry", "voice_cancel"
+  "voice_begin", "voice_finish", "voice_cancel"
 };
 
 static Window *s_voice_window;
@@ -6441,11 +6438,11 @@ static uint8_t s_voice_start_tries;
 static uint8_t s_voice_wait_ticks;  // ticks spent waiting for the stream to open
 static uint32_t s_voice_elapsed_ms;
 static uint64_t s_voice_run_start_ms;
-static uint16_t s_voice_phone_tenths;
-static uint8_t s_voice_phone_level;
 static int16_t s_voice_review_scroll;
 static int16_t s_voice_review_max_scroll;
-static uint16_t s_voice_review_chars;  // length of the whole transcript when only its start is shown
+static int32_t s_voice_session;
+static int s_voice_final_chunks;
+static RecordingText s_voice_text;
 static uint8_t s_voice_cmd_pending;
 static uint8_t s_voice_cmd_tries;
 static AppTimer *s_voice_tick_timer;
@@ -6456,11 +6453,9 @@ static char s_voice_error[96];
 static void voice_finish(void);
 static void voice_record(void);
 
-// The microphone stream calls arrived in firmware 4.43; on anything older
-// they would jump off the end of the firmware's function table.
 static bool voice_stream_available(void) {
   WatchInfoVersion v = watch_info_get_firmware_version();
-  return v.major > 4 || (v.major == 4 && v.minor >= 43);
+  return v.major > 4 || (v.major == 4 && (v.minor > 44 || (v.minor == 44 && v.patch >= 3)));
 }
 
 static uint64_t voice_now_ms(void) {
@@ -6475,6 +6470,17 @@ static uint32_t voice_elapsed_ms(void) {
          (s_voice_stream_on ? (uint32_t)(voice_now_ms() - s_voice_run_start_ms) : 0);
 }
 
+static bool voice_send_command(const char *command, const char *chat, const char *reply, const char *edit) {
+  DictionaryIterator *iter;
+  if (app_message_outbox_begin(&iter) != APP_MSG_OK) return false;
+  bool ok = dict_write_cstring(iter, MESSAGE_KEY_Command, command) == DICT_OK &&
+            dict_write_int32(iter, MESSAGE_KEY_VoiceSession, s_voice_session) == DICT_OK;
+  if (chat) ok = ok && dict_write_cstring(iter, MESSAGE_KEY_ChatId, chat) == DICT_OK;
+  if (reply) ok = ok && dict_write_cstring(iter, MESSAGE_KEY_ReplyTo, reply) == DICT_OK;
+  if (edit) ok = ok && dict_write_cstring(iter, MESSAGE_KEY_EditMessageId, edit) == DICT_OK;
+  return ok && app_message_outbox_send() == APP_MSG_OK;
+}
+
 // Commands to the phone wait here while the outbox is busy with something else.
 static void voice_cmd_flush(void *data) {
   s_voice_cmd_timer = NULL;
@@ -6482,7 +6488,7 @@ static void voice_cmd_flush(void *data) {
     if (!(s_voice_cmd_pending & (1 << cmd))) {
       continue;
     }
-    if (!send_command_with_status(VOICE_COMMANDS[cmd], NULL, NULL, NULL, NULL, false)) {
+    if (!voice_send_command(VOICE_COMMANDS[cmd], NULL, NULL, NULL)) {
       if (++s_voice_cmd_tries >= VOICE_CMD_TRIES) {
         s_voice_cmd_pending = 0;
         return;
@@ -6519,8 +6525,10 @@ static void voice_close(void) {
 }
 
 static void voice_fail(const char *why) {
-  s_voice_recording = false;
-  cancel_timer(&s_voice_tick_timer);
+  if (s_voice_recording) {
+    recording_screen_finish(RecordingError, why);
+    return;
+  }
   cancel_timer(&s_voice_transcribe_timer);
   copy_cstr(s_voice_error, sizeof(s_voice_error), why);
   s_voice_state = VoiceFailed;
@@ -6533,7 +6541,7 @@ static void voice_fail(const char *why) {
 static void voice_stream_started(void *context) {
   s_voice_stream_on = true;
   s_voice_run_start_ms = voice_now_ms();
-  voice_mark_dirty();
+  recording_screen_set_hint("");
 }
 
 static void voice_stream_stopped(MicStreamStopReason reason, void *context) {
@@ -6549,7 +6557,7 @@ static void voice_stream_stopped(MicStreamStopReason reason, void *context) {
     // Still recording as far as the user is concerned: voice_focus_changed
     // starts the stream again, and the phone joins the parts.
     s_voice_resume_pending = true;
-    voice_mark_dirty();
+    recording_screen_set_hint("Paused");
     return;
   }
   if (!was_on && s_voice_elapsed_ms == 0) {
@@ -6617,7 +6625,6 @@ static void voice_tick(void *data) {
     voice_finish();
     return;
   }
-  voice_mark_dirty();
   s_voice_tick_timer = app_timer_register(VOICE_TICK_MS, voice_tick, NULL);
 }
 
@@ -6641,22 +6648,8 @@ static void voice_await_transcript(void) {
   voice_mark_dirty();
 }
 
-// Select while recording, or the stream ending for good.
 static void voice_finish(void) {
-  if (!s_voice_recording) {
-    return;
-  }
-  s_voice_recording = false;
-  s_voice_resume_pending = false;
-  s_voice_start_pending = false;
-  cancel_timer(&s_voice_tick_timer);
-  if (s_voice_stream_on) {
-    s_voice_elapsed_ms = voice_elapsed_ms();
-    s_voice_stream_on = false;
-  }
-  mic_stream_to_phone_stop();
-  voice_cmd_queue(VoiceCmdFinish);
-  voice_await_transcript();
+  recording_screen_finish(RecordingSuccess, NULL);
 }
 
 #define VOICE_REVIEW_STEP 54
@@ -6670,14 +6663,14 @@ static void voice_review_draw(GContext *ctx, GRect bounds) {
   int16_t footer = PBL_IF_ROUND_ELSE(46, 24);
   GRect view = GRect(inset, top, w - 2 * inset, bounds.size.h - top - footer);
   GSize size = graphics_text_layout_get_content_size(
-      s_pending_text, font_18(), GRect(0, 0, view.size.w, 4000),
+      s_voice_text.data, font_18(), GRect(0, 0, view.size.w, 16000),
       GTextOverflowModeWordWrap, GTextAlignmentLeft);
   int16_t max_scroll = size.h + 6 > view.size.h ? size.h + 6 - view.size.h : 0;
   s_voice_review_max_scroll = max_scroll;
   if (s_voice_review_scroll > max_scroll) {
     s_voice_review_scroll = max_scroll;
   }
-  graphics_draw_text(ctx, s_pending_text, font_18(),
+  graphics_draw_text(ctx, s_voice_text.data, font_18(),
                      GRect(view.origin.x, view.origin.y - s_voice_review_scroll, view.size.w, size.h + 8),
                      GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
   // The text is drawn past the view while scrolled; cover what sticks out.
@@ -6687,13 +6680,8 @@ static void voice_review_draw(GContext *ctx, GRect bounds) {
   graphics_context_set_stroke_color(ctx, TG_TEXT);
   graphics_draw_line(ctx, GPoint(inset, bounds.size.h - footer),
                      GPoint(w - inset, bounds.size.h - footer));
-  char hint[48];
-  if (s_voice_review_chars) {
-    snprintf(hint, sizeof(hint), "Select: send all %d chars", (int)s_voice_review_chars);
-  } else {
-    snprintf(hint, sizeof(hint), "Select: send   Back: cancel");
-  }
-  graphics_draw_text(ctx, hint, font_14(), GRect(0, bounds.size.h - footer + 1, w, 18),
+  graphics_draw_text(ctx, "Select: send   Back: cancel", font_14(),
+                     GRect(0, bounds.size.h - footer + 1, w, 18),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 }
 
@@ -6709,74 +6697,42 @@ static void voice_layer_update_proc(Layer *layer, GContext *ctx) {
     return;
   }
 
-  const char *title = s_voice_state == VoiceTranscribing ? "Transcribing..." :
-                      s_voice_state == VoiceFailed ? "Voice failed" :
-                      s_voice_resume_pending ? "Paused" :
-                      s_voice_stream_on ? "Listening" : "Connecting...";
-  graphics_draw_text(ctx, title, fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
-                     GRect(0, y, w, 30), GTextOverflowModeTrailingEllipsis,
-                     GTextAlignmentCenter, NULL);
-
-  const char *hint = "Select: done   Back: cancel";
-  if (s_voice_state == VoiceFailed) {
+  const bool failed = s_voice_state == VoiceFailed;
+  const char *title = failed ? "Voice failed" : "Finishing transcript...";
+  graphics_draw_text(ctx, title, font_18(), GRect(0, y, w, 30),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  if (failed) {
     int16_t inset = w / 8;
     graphics_draw_text(ctx, s_voice_error, font_18(), GRect(inset, y + 34, w - 2 * inset, 88),
                        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-    hint = "Select: try again   Back: cancel";
-  } else {
-    char text[32];
-    uint32_t seconds = voice_elapsed_ms() / 1000;
-    snprintf(text, sizeof(text), "%d:%02d", (int)(seconds / 60), (int)(seconds % 60));
-    graphics_draw_text(ctx, text, fonts_get_system_font(FONT_KEY_LECO_36_BOLD_NUMBERS),
-                       GRect(0, y + 32, w, 42), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
-    if (s_voice_state == VoiceRecording) {
-      GRect bar = GRect(w / 5, y + 84, w - 2 * (w / 5), 8);
-      graphics_context_set_stroke_color(ctx, TG_TEXT);
-      graphics_draw_round_rect(ctx, bar, 4);
-      GRect filled = bar;
-      filled.size.w = bar.size.w * (s_voice_stream_on ? s_voice_phone_level : 0) / 100;
-      if (filled.size.w >= 8) {
-        graphics_context_set_fill_color(ctx, TG_ACCENT);
-        graphics_fill_rect(ctx, filled, 4, GCornersAll);
-      }
-      snprintf(text, sizeof(text), "phone has %d.%d s", (int)(s_voice_phone_tenths / 10),
-               (int)(s_voice_phone_tenths % 10));
-      graphics_draw_text(ctx, text, font_18(), GRect(0, y + 96, w, 22),
-                         GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-    } else {
-      hint = "Back: cancel";
-    }
   }
-  graphics_draw_text(ctx, hint, font_14(), GRect(0, y + 124, w, 18),
+  graphics_draw_text(ctx, failed ? "Select: try again   Back: cancel" : "Back: cancel",
+                     font_14(), GRect(0, y + 124, w, 18),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 }
 
 static void voice_select_click_handler(ClickRecognizerRef recognizer, void *context) {
-  if (s_voice_state == VoiceRecording) {
-    voice_finish();
-  } else if (s_voice_state == VoiceReview) {
-    if (s_pending_edit_message_id[0]) {
-      edit_selected_message(s_pending_text);
-    } else {
-      send_text_message(s_pending_text, s_pending_send_as_reply);
+  if (s_voice_state == VoiceReview) {
+    const char *edit = s_pending_edit_message_id[0] ? s_pending_edit_message_id : NULL;
+    const char *reply = s_pending_send_as_reply && has_selected_message() ?
+                        s_messages[s_selected_message].id : NULL;
+    if (!voice_send_command(edit ? "voice_edit" : "voice_send", s_current_chat_id, reply, edit)) {
+      vibes_double_pulse();
+      return; // Bridge was busy; leave the draft available to retry.
     }
+    show_status(edit ? "Editing..." : "Sending...");
+    s_pending_edit_message_id[0] = '\0';
     s_pending_send_as_reply = false;
     voice_close();
   } else if (s_voice_state == VoiceFailed) {
-    if (s_voice_elapsed_ms > 0) {  // the phone has a recording: transcribe it again
-      voice_cmd_queue(VoiceCmdRetry);
-      voice_await_transcript();
-    } else {
-      voice_record();
-    }
+    voice_close();
+    voice_record();
   }
 }
 
 static void voice_back_click_handler(ClickRecognizerRef recognizer, void *context) {
-  if (s_voice_state == VoiceReview) {
-    s_pending_edit_message_id[0] = '\0';
-    s_pending_send_as_reply = false;
-  }
+  s_pending_edit_message_id[0] = '\0';
+  s_pending_send_as_reply = false;
   voice_cmd_queue(VoiceCmdCancel);
   window_stack_pop(true);
 }
@@ -6803,19 +6759,11 @@ static void voice_window_load(Window *window) {
   s_voice_layer = layer_create(layer_get_bounds(window_layer));
   layer_set_update_proc(s_voice_layer, voice_layer_update_proc);
   layer_add_child(window_layer, s_voice_layer);
-  app_focus_service_subscribe(voice_focus_changed);
 }
 
 static void voice_window_unload(Window *window) {
-  app_focus_service_unsubscribe();
-  bool was_recording = s_voice_recording;
-  s_voice_recording = false;
-  s_voice_stream_on = false;
-  cancel_timer(&s_voice_tick_timer);
   cancel_timer(&s_voice_transcribe_timer);
-  if (was_recording) {
-    mic_stream_to_phone_stop();
-  }
+  recording_text_clear(&s_voice_text);
   if (s_voice_layer) {
     layer_destroy(s_voice_layer);
     s_voice_layer = NULL;
@@ -6826,14 +6774,55 @@ static void voice_window_unload(Window *window) {
   }
 }
 
-// Starts a recording on the open voice screen.
-static void voice_record(void) {
-  if (!voice_stream_available()) {
-    s_voice_elapsed_ms = 0;
-    voice_fail("Long voice messages need firmware 4.43 or newer");
+static void voice_open_status(void) {
+  s_voice_window = window_create();
+  window_set_click_config_provider(s_voice_window, voice_click_config_provider);
+  window_set_window_handlers(s_voice_window, (WindowHandlers){
+    .load = voice_window_load, .unload = voice_window_unload,
+  });
+  window_stack_push(s_voice_window, true);
+}
+
+static void voice_record_done(RecordingResult result, void *context) {
+  if (s_voice_recording) {
+    s_voice_recording = false;
+    s_voice_stream_on = false;
+    cancel_timer(&s_voice_tick_timer);
+    mic_stream_to_phone_stop();
+    app_focus_service_unsubscribe();
+    unobstructed_area_service_unsubscribe();
+    voice_cmd_queue(result.status == RecordingSuccess ? VoiceCmdFinish : VoiceCmdCancel);
+  }
+  recording_text_clear(&result.text); // The phone supplies a canonical final transcript.
+  if (result.status == RecordingCancelled) {
+    s_pending_edit_message_id[0] = '\0';
+    s_pending_send_as_reply = false;
     return;
   }
-  s_voice_state = VoiceRecording;
+  if (result.status == RecordingSuccess) {
+    voice_await_transcript();
+  } else {
+    voice_fail(result.error ? result.error : "Voice failed");
+  }
+  voice_open_status();
+}
+
+static void voice_layout_changed(void *context) {
+  recording_screen_layout();
+}
+
+static void voice_record(void) {
+  if (s_voice_recording || s_voice_window) return;
+  if (!recording_screen_open(voice_record_done, NULL)) {
+    show_status("Could not open recording");
+    return;
+  }
+  if (!voice_stream_available()) {
+    recording_screen_finish(RecordingError, "Live voice needs firmware 4.44.3 or newer");
+    return;
+  }
+  if (!s_voice_session) s_voice_session = (int32_t)(time(NULL) & 0x3fffffff);
+  s_voice_session++;
   s_voice_recording = true;
   s_voice_stream_on = false;
   s_voice_start_pending = false;
@@ -6841,59 +6830,52 @@ static void voice_record(void) {
   s_voice_start_tries = 0;
   s_voice_wait_ticks = 0;
   s_voice_elapsed_ms = 0;
-  s_voice_phone_tenths = 0;
-  s_voice_phone_level = 0;
+  s_voice_final_chunks = 0;
+  s_voice_review_scroll = s_voice_review_max_scroll = 0;
+  s_voice_cmd_pending = 0;
+  cancel_timer(&s_voice_cmd_timer);
+  app_focus_service_subscribe(voice_focus_changed);
+  unobstructed_area_service_subscribe((UnobstructedAreaHandlers){
+    .did_change = voice_layout_changed,
+  }, NULL);
   voice_cmd_queue(VoiceCmdBegin);
-  cancel_timer(&s_voice_tick_timer);
   s_voice_tick_timer = app_timer_register(VOICE_TICK_MS, voice_tick, NULL);
   voice_stream_start();
-  voice_mark_dirty();
 }
 
 static void start_dictation(void) {
-  if (s_voice_window) {
-    return;
-  }
-  s_voice_window = window_create();
-  window_set_click_config_provider(s_voice_window, voice_click_config_provider);
-  window_set_window_handlers(s_voice_window, (WindowHandlers) {
-    .load = voice_window_load,
-    .unload = voice_window_unload
-  });
-  window_stack_push(s_voice_window, true);
   voice_record();
 }
 
 static void voice_phone_message(const char *type, DictionaryIterator *iter) {
-  if (!s_voice_window) {
-    return;  // cancelled meanwhile
-  }
-  if (strcmp(type, "voice_progress") == 0) {
-    s_voice_phone_tenths = tuple_int(iter, MESSAGE_KEY_Count, 0);
-    s_voice_phone_level = tuple_int(iter, MESSAGE_KEY_Index, 0);
-    voice_mark_dirty();
-  } else if (strcmp(type, "voice_error") == 0) {
+  if (tuple_int(iter, MESSAGE_KEY_VoiceSession, 0) != s_voice_session) return;
+  if (strcmp(type, "voice_error") == 0 && (s_voice_recording ||
+      (s_voice_window && s_voice_state == VoiceTranscribing))) {
     char *error = tuple_cstring(iter, MESSAGE_KEY_Error);
-    if (s_voice_recording) {
-      mic_stream_to_phone_stop();
-      s_voice_stream_on = false;
-    }
-    if (s_voice_recording || !tuple_int(iter, MESSAGE_KEY_Count, 0)) {
-      s_voice_elapsed_ms = 0;  // nothing is kept on the phone: Select records again
-    }
     voice_fail(error ? error : "Voice failed");
-  } else if (strcmp(type, "voice_text") == 0 && s_voice_state == VoiceTranscribing) {
+    return;
+  }
+  if (strcmp(type, "voice_delta") == 0 && s_voice_recording) {
     char *text = tuple_cstring(iter, MESSAGE_KEY_Text);
-    if (!text || !text[0]) {
-      voice_fail("Nothing was heard");
+    if (text) recording_screen_append(text);
+    return;
+  }
+  if (!s_voice_window || s_voice_state != VoiceTranscribing) return;
+  if (strcmp(type, "voice_final_chunk") == 0) {
+    int index = tuple_int(iter, MESSAGE_KEY_Index, -1);
+    char *text = tuple_cstring(iter, MESSAGE_KEY_Text);
+    if (index >= 0 && index < s_voice_final_chunks) return; // AppMessage retry.
+    if (index != s_voice_final_chunks || !text || !recording_text_append(&s_voice_text, text)) {
+      voice_fail("Final transcript incomplete. Try again.");
       return;
     }
-    copy_cstr(s_pending_text, MAX_TEXT, text);
-    s_pending_chat_command[0] = '\0';
+    s_voice_final_chunks++;
+  } else if (strcmp(type, "voice_final_done") == 0) {
+    if (!s_voice_text.length || tuple_int(iter, MESSAGE_KEY_Count, 0) != s_voice_final_chunks) {
+      voice_fail("Final transcript incomplete. Try again.");
+      return;
+    }
     cancel_timer(&s_voice_transcribe_timer);
-    s_voice_review_chars = tuple_int(iter, MESSAGE_KEY_Count, 0);
-    s_voice_review_scroll = 0;
-    s_voice_review_max_scroll = 0;
     s_voice_state = VoiceReview;
     vibes_short_pulse();
     voice_mark_dirty();
@@ -7651,7 +7633,14 @@ static void deinit(void) {
   cancel_timer(&s_chat_retry_timer);
   destroy_chat_avatars();
   destroy_message_images();
-#if !VOICE_LONG_AVAILABLE
+#if VOICE_LONG_AVAILABLE
+  if (s_voice_recording) mic_stream_to_phone_stop();
+  cancel_timer(&s_voice_tick_timer);
+  cancel_timer(&s_voice_cmd_timer);
+  cancel_timer(&s_voice_transcribe_timer);
+  recording_screen_destroy();
+  recording_text_clear(&s_voice_text);
+#else
   if (s_dictation_session) {
     dictation_session_destroy(s_dictation_session);
   }
