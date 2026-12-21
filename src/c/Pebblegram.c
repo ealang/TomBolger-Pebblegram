@@ -305,7 +305,6 @@ typedef enum {
 } ViewState;
 
 typedef enum {
-  ActionMenuMain,
   ActionMenuChat,
   ActionMenuCanned,
   ActionMenuConfirm,
@@ -316,14 +315,12 @@ typedef enum {
 
 typedef enum {
   ActionItemCanned,
-  ActionItemReplyDictate,
   ActionItemReplyCanned,
   ActionItemReplyEmoji,
   ActionItemEmoji,
   ActionItemReact,
   ActionItemEdit,
   ActionItemDelete,
-  ActionItemFullText,
   ActionItemFullContext,
   ActionItemGoToBottom,
   ActionItemArchiveChat,
@@ -454,7 +451,6 @@ static ActionMenu *s_native_action_menu;
 static ActionMenuLevel *s_native_action_root;
 static ActionMenuMode s_action_mode;
 static ActionMenuMode s_native_deferred_mode;
-static int s_action_selected;
 static int s_full_text_scroll_offset;
 static int s_full_text_height;
 static bool s_full_text_context;
@@ -5797,26 +5793,6 @@ static void close_action_window(void) {
   }
 }
 
-static int action_item_count(void) {
-  switch (s_action_mode) {
-    case ActionMenuMain:
-      return has_selected_message() ? 2 : 0;
-    case ActionMenuChat:
-      return 5;
-    case ActionMenuCanned:
-      return canned_reply_count();
-    case ActionMenuConfirm:
-      return 2;
-    case ActionMenuReactionGrid:
-      return reaction_grid_count();
-    case ActionMenuEmojiReplyGrid:
-      return emoji_reply_count();
-    case ActionMenuFullText:
-      return 0;
-  }
-  return 0;
-}
-
 static void native_action_perform(ActionMenu *action_menu, const ActionMenuItem *action,
                                   void *context);
 
@@ -5970,16 +5946,6 @@ static ActionMenuLevel *native_create_reaction_level(void) {
   return level;
 }
 
-static ActionMenuLevel *native_build_main_level(void) {
-  if (!has_selected_message()) return NULL;
-  ActionMenuLevel *level = action_menu_level_create((uint16_t)action_item_count());
-  if (!level) return NULL;
-
-  native_add_action(level, "View Full Message", ActionItemFullText, -1);
-  native_add_action(level, "Reply", ActionItemReplyDictate, -1);
-  return level;
-}
-
 static ActionMenuLevel *native_build_chat_level(void) {
   ActionMenuLevel *level = action_menu_level_create(5);
   if (!level) {
@@ -6006,8 +5972,6 @@ static ActionMenuLevel *native_build_confirm_level(void) {
 
 static ActionMenuLevel *native_build_action_level(ActionMenuMode mode) {
   switch (mode) {
-    case ActionMenuMain:
-      return native_build_main_level();
     case ActionMenuChat:
       return native_build_chat_level();
     case ActionMenuCanned:
@@ -6067,7 +6031,6 @@ static bool show_native_action_menu(ActionMenuMode mode) {
   }
 
   s_action_mode = mode;
-  s_action_selected = 0;
   s_native_action_root = native_build_action_level(mode);
   if (!s_native_action_root) {
     return false;
@@ -6117,12 +6080,6 @@ static void native_action_perform(ActionMenu *action_menu, const ActionMenuItem 
         native_defer_action_mode(ActionMenuConfirm);
       }
       break;
-    case ActionItemReplyDictate:
-      s_pending_edit_message_id[0] = '\0';
-      s_pending_chat_command[0] = '\0';
-      s_pending_send_as_reply = true;
-      s_native_deferred_dictation = true;
-      break;
     case ActionItemReplyEmoji:
       if (index >= 0 && index < emoji_reply_count()) {
         send_text_message(emoji_reply_glyph_at(index), true);
@@ -6151,23 +6108,6 @@ static void native_action_perform(ActionMenu *action_menu, const ActionMenuItem 
       break;
     case ActionItemDelete:
       delete_selected_message();
-      break;
-    case ActionItemFullText:
-      s_full_text_context = true;
-      if (!has_selected_message() || !ensure_full_text_body()) {
-        show_status("Memory low");
-        break;
-      }
-      Message *m = &s_messages[s_selected_message];
-      copy_cstr(s_full_text_message_id, sizeof(s_full_text_message_id), m->id);
-      copy_cstr(s_full_text_title, sizeof(s_full_text_title),
-                m->outgoing ? "You" : (m->sender[0] ? m->sender : "Message"));
-      copy_cstr(s_full_text_meta, sizeof(s_full_text_meta), m->meta);
-      copy_cstr(s_full_text_body, MAX_FULL_TEXT, m->text);
-      send_command_with_status("get_message_text", s_current_chat_id, NULL, NULL,
-                               s_full_text_message_id, false);
-      s_full_text_scroll_offset = 0;
-      native_defer_action_mode(ActionMenuFullText);
       break;
     case ActionItemFullContext:
       s_full_text_context = true;
@@ -6252,7 +6192,6 @@ static void show_action_window(ActionMenuMode mode) {
     show_status("Pebblegram");
   }
   s_action_mode = mode;
-  s_action_selected = 0;
   s_action_window = window_create();
 #if TOUCH_KEYBOARD_AVAILABLE
   if (keyboard_is_supported()) {
@@ -6602,57 +6541,45 @@ static void action_window_unload(Window *window) {
 }
 
 static void action_up_click_handler(ClickRecognizerRef recognizer, void *context) {
-  if (s_action_mode == ActionMenuFullText) {
-    s_full_text_scroll_offset = PG_MAX(0, s_full_text_scroll_offset - CHAT_SCROLL_DELTA);
-    layer_mark_dirty(s_action_layer);
-    return;
-  }
-  if (s_action_selected > 0) {
-    s_action_selected--;
-    layer_mark_dirty(s_action_layer);
-  }
+  s_full_text_scroll_offset = PG_MAX(0, s_full_text_scroll_offset - CHAT_SCROLL_DELTA);
+  layer_mark_dirty(s_action_layer);
 }
 
 static void action_down_click_handler(ClickRecognizerRef recognizer, void *context) {
-  if (s_action_mode == ActionMenuFullText) {
-    if (s_action_layer) {
-      GRect bounds = layer_get_bounds(s_action_layer);
-      int max_scroll = PG_MAX(0, s_full_text_height - bounds.size.h + 8);
-      s_full_text_scroll_offset = PG_MIN(max_scroll, s_full_text_scroll_offset + CHAT_SCROLL_DELTA);
-      layer_mark_dirty(s_action_layer);
-    }
-    return;
-  }
-  if (s_action_selected < action_item_count() - 1) {
-    s_action_selected++;
-    layer_mark_dirty(s_action_layer);
-  }
+  if (!s_action_layer) return;
+  GRect bounds = layer_get_bounds(s_action_layer);
+  int max_scroll = PG_MAX(0, s_full_text_height - bounds.size.h + 8);
+  s_full_text_scroll_offset = PG_MIN(max_scroll, s_full_text_scroll_offset + CHAT_SCROLL_DELTA);
+  layer_mark_dirty(s_action_layer);
 }
 
 static void action_back_click_handler(ClickRecognizerRef recognizer, void *context) {
-  if (s_action_mode == ActionMenuFullText) {
-    free_full_text_body();
-    close_action_window();
-    return;
-  }
-  if (s_action_mode == ActionMenuCanned || s_action_mode == ActionMenuConfirm ||
-      s_action_mode == ActionMenuReactionGrid ||
-      s_action_mode == ActionMenuEmojiReplyGrid || s_action_mode == ActionMenuFullText) {
-    if (s_action_mode == ActionMenuFullText) {
-      free_full_text_body();
-    }
-    s_action_mode = ActionMenuMain;
-    s_action_selected = 0;
-    layer_mark_dirty(s_action_layer);
-  } else {
-    close_action_window();
-  }
+  close_action_window();
 }
 
 static void action_click_config_provider(void *context) {
   window_single_repeating_click_subscribe(BUTTON_ID_UP, REPEAT_SCROLL_MS, action_up_click_handler);
   window_single_repeating_click_subscribe(BUTTON_ID_DOWN, REPEAT_SCROLL_MS, action_down_click_handler);
   window_single_click_subscribe(BUTTON_ID_BACK, action_back_click_handler);
+}
+
+static void open_full_message(int index) {
+  if (index < 0 || index >= s_message_count || s_action_window) return;
+  if (!ensure_full_text_body()) {
+    show_status("Memory low");
+    return;
+  }
+  const Message *m = &s_messages[index];
+  s_full_text_context = true;
+  copy_cstr(s_full_text_message_id, sizeof(s_full_text_message_id), m->id);
+  copy_cstr(s_full_text_title, sizeof(s_full_text_title),
+            m->outgoing ? "You" : (m->sender[0] ? m->sender : "Message"));
+  copy_cstr(s_full_text_meta, sizeof(s_full_text_meta), m->meta);
+  copy_cstr(s_full_text_body, MAX_FULL_TEXT, m->text);
+  s_full_text_scroll_offset = 0;
+  show_action_window(ActionMenuFullText);
+  send_command_with_status("get_message_text", s_current_chat_id, NULL, NULL,
+                           s_full_text_message_id, false);
 }
 
 static void start_voice_compose(void) {
@@ -6664,7 +6591,7 @@ static void start_voice_compose(void) {
 
 static void main_select_click_handler(ClickRecognizerRef recognizer, void *context) {
   if (s_view_state == ViewStateChat) {
-    if (has_selected_message()) show_action_window(ActionMenuMain);
+    if (has_selected_message()) open_full_message(s_selected_message);
     else start_voice_compose();
   } else if (s_view_state == ViewStateChatList && s_chat_menu) {
     if (s_loading_messages) {
@@ -6997,9 +6924,8 @@ static void touch_chat_tap(GRect bounds, GPoint point) {
   close_touch_keyboard();  // Tapping the chat puts the keyboard away (the draft is kept).
   s_user_scrolled_messages = true;
   s_selected_message = index;
-  prepare_selected_image_request();
   mark_messages_dirty();
-  show_action_window(ActionMenuMain);
+  open_full_message(index);
 }
 
 static void touch_chat_hold(GRect bounds, GPoint point) {
@@ -7310,8 +7236,8 @@ static void init(void) {
 #if TOUCH_KEYBOARD_AVAILABLE
   if (keyboard_is_supported()) {
     touch_service_subscribe(touch_handler, NULL);
-    // Let PebbleOS's touch navigation drive the pop-up menus (Reply, React,
-    // Canned...). Pebblegram's own screens use its own gestures instead, so
+    // Let PebbleOS's touch navigation drive pop-up menus. Pebblegram's
+    // own screens use its own gestures instead, so
     // the system bridge is switched off for those windows.
     app_touch_navigation_enable(true);
     window_set_touch_bridge_disabled(s_main_window, true);
