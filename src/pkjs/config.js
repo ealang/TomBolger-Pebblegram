@@ -1,5 +1,5 @@
-// Appearance settings page, built with Clay (@rebble/clay), plus the helpers
-// that turn the page's answers into the 'appearance' AppMessage.
+// Clay settings. Only appearance settings need to go to the watch.
+var DEFAULT_SIGNATURE = '[voice dictated]';
 
 var APPEARANCE_KEYS = [
   'Theme', 'AccentColor', 'ChatBgColor', 'OutBubbleColor', 'BgPattern',
@@ -11,8 +11,22 @@ var config = [
     type: 'section',
     items: [
       {type: 'heading', defaultValue: 'Telegram account'},
-      {type: 'text', defaultValue: 'Log in, switch account or edit quick replies.'},
+      {type: 'text', defaultValue: 'Log in or switch accounts.'},
       {type: 'button', id: 'telegramAccount', defaultValue: 'Telegram account settings'}
+    ]
+  },
+  {
+    type: 'section',
+    items: [
+      {type: 'heading', defaultValue: 'Messages'},
+      {
+        type: 'input',
+        messageKey: 'Signature',
+        label: 'Signature',
+        description: 'Added to the end of messages and replies. Leave blank to turn it off.',
+        defaultValue: DEFAULT_SIGNATURE,
+        attributes: {autocapitalize: 'off', autocorrect: 'off'}
+      }
     ]
   },
   {
@@ -133,6 +147,15 @@ var config = [
   {type: 'submit', defaultValue: 'Save'}
 ];
 
+function signedMessage(text, settings) {
+  var signature = settings && settings.Signature;
+  signature = typeof signature === 'string' ? signature.trim() : DEFAULT_SIGNATURE;
+  if (!signature) return text;
+  var signed = text.replace(/\s+$/, '') + ' ' + signature;
+  // Never cut off the end of a dictation to fit the Telegram message limit.
+  return signed.length <= 4096 ? signed : text;
+}
+
 function voiceKeyItem() {
   var found = null;
   config.forEach(function(section) {
@@ -220,6 +243,7 @@ function appearancePayload(settings, messageKeys) {
 
 module.exports = {
   config: config,
+  signedMessage: signedMessage,
   pageScript: pageScript,
   setVoiceKeySaved: setVoiceKeySaved,
   forgetVoiceKey: forgetVoiceKey,

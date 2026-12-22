@@ -18,6 +18,7 @@ Pebblegram brings Telegram to Pebble watches with a PebbleKit JS Telegram client
 - Loads inline photo previews, GIF/video still previews, and text link previews
 - Opens full messages with a tap or short Select, and starts a voice quote reply with a long press or hold on Select
 - Composes directly by voice: live transcription on Emery and Gabbro, system dictation on the other supported watches
+- Appends `[voice dictated]` to messages and replies. Edit **Messages → Signature** in Pebblegram settings or clear it to turn it off. If the signature would exceed Telegram's message limit, the message goes out without it.
 - Supports tap, hold, drag and swipe-back touch gestures on touch watches
 - Displays existing Telegram reactions and reply context
 - Loads older messages on demand

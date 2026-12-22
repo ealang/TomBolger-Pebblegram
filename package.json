@@ -68,7 +68,8 @@
       "BigEmoji",
       "OpenAiKey",
       "OpenAiModel",
-      "VoiceSession"
+      "VoiceSession",
+      "Signature"
     ],
     "resources": {
       "media": [

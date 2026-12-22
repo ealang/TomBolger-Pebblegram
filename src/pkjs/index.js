@@ -111,15 +111,12 @@ function sendAppearance(settings) {
   }
 }
 
-// A reinstalled watch app has lost its settings, so send them again.
-function sendSavedAppearance() {
-  var saved = null;
+function savedSettings() {
   try {
-    saved = JSON.parse(localStorage.getItem('clay-settings'));
+    return JSON.parse(localStorage.getItem('clay-settings'));
   } catch (e) {
-    saved = null;
+    return null;
   }
-  sendAppearance(saved);
 }
 
 function activePgjs() {
@@ -1684,6 +1681,7 @@ function sendMessage(chatId, text, replyTo) {
     error('Send failed: the watch sent an empty message.');
     return;
   }
+  text = appearance.signedMessage(String(text), savedSettings());
   timed('send message ' + chatId, activePgjs().sendMessage(chatId, text, replyTo)).then(function() {
     var payload = {};
     payload[MessageKeys.Type] = 'sent';
@@ -1905,7 +1903,8 @@ Pebble.addEventListener('ready', function() {
   watchReady = true;
   logLaunch('Pebble ready event');
   configureForPlatform();
-  sendSavedAppearance();
+  // A reinstalled watch app has lost its settings, so send them again.
+  sendAppearance(savedSettings());
   if (pendingQr) {
     sendToWatch(pendingQr);
     pendingQr = null;
