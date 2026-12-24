@@ -1,8 +1,20 @@
 # Pebblegram model and sync prototype
 
 The phone owns conversation and message data. The watch holds a bounded copy for
-rendering. These modules are tested independently of the current app: neither
-entry point has switched to them yet.
+rendering. [Pebblegram Lab](../prototype) runs the conversation list on this
+model with a simulated phone feed. Build with `cd prototype && pebble build`.
+The lab has a separate UUID, contains no Telegram or voice client, and does
+not replace the main app. Source paths below are relative to `prototype/`.
+
+## Trying the list
+
+Twenty synthetic conversations load progressively. Every ten seconds a
+message moves a conversation to the top. Scroll away from the top and check
+the highlight stays with the selected chat. Press Select to inject a message
+into that chat, or hold Select for a burst of twelve. The phone emits twelve
+events; the sender coalesces intermediate states while waiting for an ACK.
+Watch the unread badge, preview and ordering. Reopening the app restarts the
+simulation. Selecting a chat does not yet open a conversation.
 
 ## Data
 
@@ -46,10 +58,10 @@ entry point has switched to them yet.
    packets are ignored. On PG_RESYNC request a fresh start. A transport failure
    pauses sending; the next request rebuilds both mirrors from scratch.
 
-Run `node --test test/*.test.js` with a C compiler. The simulator replays
+From the repository root, run `node --test test/*.test.js` with a C compiler. The simulator replays
 JavaScript packets through the watch receiver with a host Dictionary shim.
 It does not exercise Bluetooth, the UI, or a real Telegram session.
 
-Next: attach the conversation list to a simulated feed in a separate test app.
+Next: wire the message list to the model and simulate opening a conversation.
 History fetches, full-text transfers, image delivery, additional recently viewed
 caches, phone eviction policy and the Telegram adapter are later steps.

@@ -1,0 +1,57 @@
+{
+  "name": "PebblegramLab",
+  "author": "ealang",
+  "version": "1.0.0",
+  "private": true,
+  "pebble": {
+    "displayName": "Pebblegram Lab",
+    "uuid": "1dac3ab6-892b-48e5-ade4-8d848a44e0d7",
+    "sdkVersion": "3",
+    "enableMultiJS": true,
+    "targetPlatforms": [
+      "basalt",
+      "diorite",
+      "emery",
+      "flint",
+      "gabbro"
+    ],
+    "watchapp": {
+      "watchface": false
+    },
+    "messageKeys": [
+      "Command",
+      "Type",
+      "Index",
+      "Count",
+      "ChatId",
+      "MessageId",
+      "ReplyTo",
+      "Sender",
+      "Text",
+      "IsOutgoing",
+      "UnreadCount",
+      "ImageToken",
+      "ImageWidth",
+      "ImageHeight",
+      "Reactions",
+      "ReplySender",
+      "ReplyText",
+      "ForwardSender",
+      "ForwardText",
+      "SyncView",
+      "SyncTime",
+      "SyncBytes",
+      "SyncFlags"
+    ],
+    "resources": {
+      "media": [
+        {
+          "type": "bitmap",
+          "name": "MENU_ICON",
+          "file": "menu_icon.png",
+          "menuIcon": true
+        }
+      ]
+    }
+  }
+}

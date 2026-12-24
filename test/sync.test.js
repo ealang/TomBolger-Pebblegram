@@ -4,8 +4,8 @@ const {execFileSync} = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const Model = require('../src/pkjs/sync/model');
-const Sync = require('../src/pkjs/sync/sync');
+const Model = require('../prototype/src/pkjs/sync/model');
+const Sync = require('../prototype/src/pkjs/sync/sync');
 
 function chat(n) {
   return {id: 'g:' + n, title: 'Group ' + n, time: n};
@@ -58,13 +58,13 @@ test('history stays anchored; full length and prefix are in UTF-8 bytes', () => 
 function replay(trace) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-sync-'));
   try {
-    const keys = require('../package.json').pebble.messageKeys;
+    const keys = require('../prototype/package.json').pebble.messageKeys;
     fs.writeFileSync(path.join(dir, 'message_keys.auto.h'),
       'enum {' + keys.map(k => 'MESSAGE_KEY_' + k).join(',') + '};');
     fs.writeFileSync(path.join(dir, 'trace.inc'), trace.join('\n'));
     const exe = path.join(dir, 'replay');
     execFileSync('cc', ['-std=c11', '-Wall', '-Wextra', '-Werror', '-I' + dir, '-Itest/sync',
-      '-Isrc/c', 'test/sync/replay.c', 'src/c/pg_model.c', '-o', exe],
+      '-Iprototype/src/c', 'test/sync/replay.c', 'prototype/src/c/pg_model.c', '-o', exe],
       {cwd: path.join(__dirname, '..')});
     console.log(execFileSync(exe, {encoding: 'utf8'}).trim());
   } finally {

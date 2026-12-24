@@ -21,9 +21,11 @@ bool pg_request(PgModel *m, DictionaryIterator *out, const char *chat,
 
 static const char *string_field(DictionaryIterator *in, uint32_t key) {
   Tuple *t = dict_find(in, key);
-  if (!t || t->type != TUPLE_CSTRING || !t->length ||
-      t->value->cstring[t->length - 1]) return NULL;
-  return t->value->cstring;
+  if (!t || t->type != TUPLE_CSTRING || !t->length) return NULL;
+  // The SDK declares the trailing cstring as char[0]. Validate the payload
+  // using its actual tuple length before passing it to any string function.
+  const char *text = (const char *)t->value;
+  return text[t->length - 1] == 0 ? text : NULL;
 }
 
 static int32_t number_field(DictionaryIterator *in, uint32_t key) {
