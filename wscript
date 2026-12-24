@@ -54,7 +54,9 @@ def build(ctx):
         ctx.env = ctx.all_envs[platform]
         ctx.set_group(ctx.env.PLATFORM_NAME)
         app_elf = '{}/pebble-app.elf'.format(ctx.env.BUILD_DIR)
-        ctx.pbl_build(source=ctx.path.ant_glob('src/c/**/*.c'), target=app_elf, bin_type='app')
+        # Only the live dictation targets need the microphone streaming API.
+        exclude = [] if platform in ('emery', 'gabbro') else ['src/c/voice.c', 'src/c/voice_window.c']
+        ctx.pbl_build(source=ctx.path.ant_glob('src/c/**/*.c', excl=exclude), target=app_elf, bin_type='app')
 
         if build_worker:
             worker_elf = '{}/pebble-worker.elf'.format(ctx.env.BUILD_DIR)

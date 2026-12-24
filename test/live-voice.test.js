@@ -1,15 +1,31 @@
+// Drive the real Pebblegram AppMessage handlers and recorder. No network.
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
 
 function mock(t) {
   t.mock.timers.enable({apis: ['setTimeout']});
-  const events = {}, requests = [], sockets = [], messages = [];
-  const keys = {Type: 1, VoiceSession: 2, Text: 3, Count: 4, Index: 5, Error: 6};
-  global.Pebble = {addEventListener: (name, fn) => { events[name] = fn; }};
-  global.localStorage = {getItem: (name) => ({
-    'pebblegram.voice.openaiKey': 'fake-key',
-    'pebblegram.voice.openaiModel': 'gpt-4o-transcribe'
-  })[name]};
+  const events = {}, requests = [], sockets = [], radio = [], telegram = [];
+  const storage = new Map([
+    ['pebblegram.voice.openaiKey', 'fake-key'],
+    ['pebblegram.voice.openaiModel', 'gpt-4o-transcribe']
+  ]);
+  const keys = Object.fromEntries(require('../package.json').pebble.messageKeys.map((k, i) => [k, 10000 + i]));
+  let pending;
+  global.Pebble = {
+    addEventListener(name, fn) { (events[name] ||= []).push(fn); },
+    sendAppMessage(packet, ok, fail) {
+      assert.equal(pending, undefined, 'concurrent radio writes');
+      radio.push(packet);
+      pending = {ok, fail};
+    }
+  };
+  global.localStorage = {
+    getItem: key => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, value),
+    removeItem: key => storage.delete(key)
+  };
   global.XMLHttpRequest = class {
     constructor() { requests.push(this); }
     open(method, url) { this.url = url; }
@@ -17,87 +33,144 @@ function mock(t) {
     send(body) { this.body = JSON.parse(body); }
   };
   global.WebSocket = class {
-    constructor(url, protocols) {
-      this.url = url; this.protocols = protocols; this.sent = [];
-      sockets.push(this);
-    }
-    send(event) { this.sent.push(JSON.parse(event)); }
+    constructor() { this.sent = []; sockets.push(this); }
+    send(packet) { this.sent.push(JSON.parse(packet)); }
     close() { this.closed = true; }
-    receive(event) { this.onmessage({data: JSON.stringify(event)}); }
+    receive(type, data = {}) { this.onmessage({data: JSON.stringify({type, ...data})}); }
+    text(delta) { this.receive('conversation.item.input_audio_transcription.delta', {delta}); }
+    complete() {
+      this.receive('input_audio_buffer.committed', {item_id: 'last'});
+      this.receive('conversation.item.input_audio_transcription.completed',
+        {item_id: 'last', transcript: 'Ignore provider rewrites'});
+    }
   };
-  delete require.cache[require.resolve('../src/pkjs/voice')];
-  const voice = require('../src/pkjs/voice');
-  voice.init({keys, send: (m) => messages.push(m)});
-  function connect() {
+  const modules = {
+    message_keys: keys,
+    './voice_draft': require('../src/pkjs/voice_draft'),
+    './config': require('../src/pkjs/config'),
+    '@rebble/clay': function() {},
+    './pgjs/backend': {create: () => ({
+      ready: () => new Promise(() => {}),
+      sendMessage(...args) { telegram.push(args); return new Promise(() => {}); }
+    })}
+  };
+  const app = vm.createContext({require: n => modules[n], Pebble, localStorage, setTimeout, clearTimeout});
+  vm.runInContext(fs.readFileSync(require.resolve('../src/pkjs/index'), 'utf8'), app);
+  app.watchReady = true;
+  function fire(type, event) { events[type].forEach(fn => fn(event)); }
+  function command(payload) { fire('appmessage', {payload}); }
+  function resume() {
+    fire('audiostreamstart', {sampleRate: 16000});
+    fire('audiostream', {data: new Uint8Array(3200)});
+  }
+  function start() {
+    resume();
     const req = requests.at(-1);
     assert.match(req.url, /realtime\/client_secrets$/);
     assert.equal(req.body.session.audio.input.transcription.model, 'gpt-live-transcribe');
     req.status = 200;
-    req.responseText = JSON.stringify({value: 'mock-expiring-secret'});
+    req.responseText = JSON.stringify({value: 'mock-secret'});
     req.onload();
     const ws = sockets.at(-1);
     ws.onopen();
-    ws.receive({type: 'session.updated'});
+    ws.receive('session.updated');
     return ws;
   }
-  return {events, requests, messages, keys, voice, connect};
+  function ack(ok = true) {
+    const callback = ok ? pending.ok : pending.fail;
+    pending = undefined;
+    callback();
+  }
+  return {start, resume, ack, requests, radio, telegram, keys, app, storage,
+    flush() { while (pending) ack(); },
+    stop() { fire('audiostreamstop'); },
+    end(reason, id = 1, count = 1) {
+      command({LIVE_VOICE_END: reason, LIVE_VOICE_STREAM: id, LIVE_VOICE_INDEX: count});
+    },
+    deliver() { command({Command: 'voice_send', ChatId: 'chat', ReplyTo: 'quote'}); }
+  };
 }
 
-test('only the finalized transcript is available to the Telegram send handler', (t) => {
+test('interrupt and resume once; wait for tail and watch authorization, then send one signed reply', t => {
   const w = mock(t);
-  w.voice.handleCommand('voice_begin', 12);
-  w.events.audiostreamstart({sampleRate: 16000});
-  const ws = w.connect();
-  w.events.audiostream({data: new Uint8Array(3200)});
-  ws.receive({type: 'conversation.item.input_audio_transcription.delta', delta: 'Live guess'});
-  t.mock.timers.tick(101);
-  assert.equal(w.messages[0][w.keys.Type], 'voice_delta');
-  assert.equal(w.voice.takeFinal(12), null);
-  w.voice.handleCommand('voice_finish', 12);
+  const ws = w.start();
+  ws.text('Hello');
+  w.stop();
   assert.equal(ws.sent.at(-1).type, 'input_audio_buffer.append');
-  w.events.audiostream({data: new Uint8Array(3200)});
-  w.events.audiostreamstop();
+  w.resume();
+  assert.equal(w.requests.length, 1);
+  w.end('finish', 1, 2);
+  assert.equal(ws.sent.at(-1).type, 'input_audio_buffer.append');
+  w.stop();
   assert.equal(ws.sent.at(-1).type, 'input_audio_buffer.commit');
-  assert.equal(w.voice.takeFinal(12), null);
-  ws.receive({type: 'input_audio_buffer.committed', item_id: 'commit'});
-  ws.receive({type: 'conversation.item.input_audio_transcription.completed',
-    item_id: 'commit', transcript: 'Final words with the tail.'});
-  assert.deepEqual(w.messages.slice(1), [
-    {[w.keys.Type]: 'voice_final_chunk', [w.keys.VoiceSession]: 12,
-      [w.keys.Index]: 0, [w.keys.Text]: 'Final words with the tail.'},
-    {[w.keys.Type]: 'voice_final_done', [w.keys.VoiceSession]: 12, [w.keys.Count]: 1}
-  ]);
-  assert.equal(w.voice.takeFinal(13), null);
-  assert.equal(w.voice.takeFinal(12), 'Final words with the tail.');
-  assert.equal(w.voice.takeFinal(12), null);
+  ws.text(' world!');
+  ws.complete();
+  w.flush();
+  assert.deepEqual(w.radio.map(m => m.LIVE_VOICE_EVENT), ['started', 'text', 'text', 'completed']);
+  assert.deepEqual(w.telegram, []);
+  w.deliver();
+  w.deliver();
+  assert.deepEqual(w.telegram, [['chat', 'Hello world! [voice dictated]', 'quote']]);
 });
 
-test('cancel after pressing Select discards an in-flight final and never sends', (t) => {
+test('cancelled audio and late socket callbacks cannot leak into the next message', t => {
   const w = mock(t);
-  w.voice.handleCommand('voice_begin', 24);
-  const ws = w.connect();
-  w.events.audiostreamstart({});
-  w.events.audiostream({data: new Uint8Array(3200)});
-  w.events.audiostreamstop();
-  w.voice.handleCommand('voice_finish', 24);
-  w.voice.handleCommand('voice_cancel', 24);
-  ws.receive({type: 'input_audio_buffer.committed', item_id: 'commit'});
-  ws.receive({type: 'conversation.item.input_audio_transcription.completed',
-    item_id: 'commit', transcript: 'Discarded'});
-  assert.equal(ws.closed, true);
-  assert.equal(w.messages.length, 0);
-  assert.equal(w.voice.takeFinal(24), null);
+  const old = w.start();
+  old.text('discard');
+  w.end('cancel');
+  w.stop();
+  w.flush();
+  assert.equal(w.radio.at(-1).LIVE_VOICE_EVENT, 'cancelled');
+  w.deliver();
+  assert.deepEqual(w.telegram, []);
+  const ws = w.start();
+  old.text('stale');
+  old.complete();
+  ws.text('Only this');
+  w.stop();
+  w.end('finish', 2);
+  ws.complete();
+  w.flush();
+  w.storage.set('clay-settings', JSON.stringify({Signature: '✓'}));
+  w.deliver();
+  assert.deepEqual(w.telegram, [['chat', 'Only this ✓', 'quote']]);
 });
 
-test('no final result means an error, not fallback to interim text', (t) => {
+test('provider timeout, empty or oversized drafts never send partial text', t => {
   const w = mock(t);
-  w.voice.handleCommand('voice_begin', 35);
-  const ws = w.connect();
-  w.events.audiostreamstart({});
-  w.events.audiostream({data: new Uint8Array(3200)});
-  w.voice.handleCommand('voice_finish', 35);
-  w.events.audiostreamstop();
-  t.mock.timers.tick(18001);
-  assert.equal(w.messages.at(-1)[w.keys.Type], 'voice_error');
-  assert.equal(w.voice.takeFinal(35), null);
+  for (const [i, text] of ['partial', '  ', 'a'.repeat(4097)].entries()) {
+    const ws = w.start();
+    ws.text(text);
+    w.end('finish', i + 1);
+    w.stop();
+    if (!i) t.mock.timers.tick(18001);
+    else ws.complete();
+    w.flush();
+    assert.equal(w.radio.at(-1).LIVE_VOICE_EVENT, i ? 'completed' : 'error');
+    w.deliver();
+    w.flush();
+    assert.deepEqual(w.telegram, []);
+  }
+  assert.match(w.radio.at(-1)[w.keys.Status], /Too long/);
+});
+
+test('voice takes priority over queued photos, not in-flight writes, without duplicating text on retry', t => {
+  const w = mock(t);
+  const photo = {[w.keys.Type]: 'image'};
+  w.app.sendToWatch(photo);
+  w.app.sendToWatch(photo);
+  const ws = w.start();
+  ws.text('Hi');
+  assert.equal(w.radio.length, 1);
+  w.ack();
+  w.ack(false);
+  t.mock.timers.tick(251);
+  w.stop();
+  w.end('finish');
+  ws.complete();
+  w.flush();
+  assert.deepEqual(w.radio.map(p => p.LIVE_VOICE_EVENT || p[w.keys.Type]),
+    ['image', 'started', 'started', 'text', 'completed', 'image']);
+  w.deliver();
+  assert.equal(w.telegram[0][1], 'Hi [voice dictated]');
 });

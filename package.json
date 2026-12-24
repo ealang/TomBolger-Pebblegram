@@ -68,8 +68,12 @@
       "BigEmoji",
       "OpenAiKey",
       "OpenAiModel",
-      "VoiceSession",
-      "Signature"
+      "LIVE_VOICE_STREAM",
+      "Signature",
+      "LIVE_VOICE_EVENT",
+      "LIVE_VOICE_TEXT",
+      "LIVE_VOICE_INDEX",
+      "LIVE_VOICE_END"
     ],
     "resources": {
       "media": [

@@ -4,7 +4,7 @@ var qrCode = require('./pgjs/qr');
 var watchEmoji = require('./pgjs/emoji');
 var Clay = require('@rebble/clay');
 var appearance = require('./config');
-var voice = require('./voice');
+var voice = require('./voice_draft');
 
 var DEBUG_LOGS = false;
 var TELEGRAM_SETTINGS_PAGE_URL = 'https://tombolger.github.io/Pebblegram/pgjs/config.html';
@@ -66,7 +66,7 @@ var pendingQr = null;
 // The Appearance page. Events are routed by hand: the Telegram login page
 // shares the same settings button, and everything goes through sendToWatch().
 var clay = new Clay(appearance.config, appearance.pageScript, {autoHandleEvents: false});
-voice.init({keys: MessageKeys, send: sendToWatch, log: debugLog});
+voice.init(sendToWatch);
 var phonePrewarmStarted = false;
 var postFirstPaintStarted = false;
 var postFirstPaintTimer = null;
@@ -268,7 +268,15 @@ function sendToWatch(payload) {
   if (!trimSendQueueFor(payload)) {
     return;
   }
-  sendQueue.push({payload: payload, queuedAt: DEBUG_LOGS ? Date.now() : 0});
+  var entry = {payload: payload, queuedAt: DEBUG_LOGS ? Date.now() : 0};
+  if (payload.LIVE_VOICE_EVENT) {
+    // Keep voice FIFO ahead of photos/history, never ahead of an in-flight write.
+    var i = sending ? 1 : 0;
+    while (i < sendQueue.length && sendQueue[i].payload.LIVE_VOICE_EVENT) i++;
+    sendQueue.splice(i, 0, entry);
+  } else {
+    sendQueue.push(entry);
+  }
   flushQueue();
 }
 
@@ -346,10 +354,11 @@ function cancelQueuedAvatarTransfers() {
 }
 
 function flushQueue() {
+  if (sending) return;
   while (sendQueue.length > 0 && isObsoleteQueuedPayload(sendQueue[0])) {
     sendQueue.shift();
   }
-  if (sending || sendQueue.length === 0) {
+  if (sendQueue.length === 0) {
     return;
   }
   sending = true;
@@ -373,7 +382,7 @@ function flushQueue() {
     sending = false;
     debugLog('sendAppMessage failed: ' + JSON.stringify(error));
     if (isObsoleteQueuedPayload(entry) || (entry.attempts >= 6 && (isImageTransferPayload(entry.payload) || isAvatarTransferPayload(entry.payload) ||
-          String(payloadType(entry.payload)).indexOf('voice_') === 0))) {
+          entry.payload.LIVE_VOICE_EVENT))) {
       if (sendQueue[0] === entry) {
         sendQueue.shift();
       }
@@ -1921,26 +1930,11 @@ Pebble.addEventListener('appmessage', function(event) {
   var replyTo = payloadValue(event.payload, 'ReplyTo');
   var messageId = payloadValue(event.payload, 'MessageId');
 
-  var voiceSession = payloadValue(event.payload, 'VoiceSession');
-  if (command === 'voice_begin' || command === 'voice_cancel' || command === 'voice_finish' || command === 'voice_send') {
-    pruneQueuedPayloads(function(payload) {
-      var type = String(payloadType(payload));
-      if (type.indexOf('voice_') !== 0) return false;
-      return command === 'voice_begin' ? payload[MessageKeys.VoiceSession] !== voiceSession :
-        payload[MessageKeys.VoiceSession] === voiceSession &&
-          (command !== 'voice_finish' || type === 'voice_delta');
-    });
-  }
-  if (voice.handleCommand(command, voiceSession)) {
-    return;
-  }
+  // The recorder also listens for AppMessages; its control packets are
+  // not Pebblegram commands.
+  if (payloadValue(event.payload, 'LIVE_VOICE_END')) return;
   if (command === 'voice_send') {
-    var transcript = voice.takeFinal(voiceSession);
-    if (!transcript) {
-      status('Voice draft is no longer available');
-    } else {
-      sendMessage(chatId, transcript, replyTo);
-    }
+    voice.deliver(chatId, replyTo, sendMessage, status);
     return;
   }
   if (command === 'wake') {
