@@ -1,4 +1,6 @@
 #include "list.h"
+#include "thread.h"
+#include "reader.h"
 #include "message_keys.auto.h"
 #include <string.h>
 
@@ -6,7 +8,10 @@ static Window *s_window;
 static Layer *s_header;
 static MenuLayer *s_menu;
 static PgModel s_model;
-static AppTimer *s_timeout;
+static AppTimer *s_timeout, *s_send;
+static char s_target[24];
+static uint32_t s_through;
+static bool s_forward, s_restart, s_waiting, s_exiting;
 static char s_restore[sizeof(s_model.chats[0].id)];
 
 static uint16_t rows(MenuLayer *menu, uint16_t section, void *data) {
@@ -24,14 +29,39 @@ static void deadline(int ms) {
   s_timeout = ms ? app_timer_register(ms, restart, NULL) : NULL;
 }
 
-static void restart(void *context) {
-  s_timeout = NULL;
+static void send_view(void *context) {
+  s_send = NULL;
   DictionaryIterator *out;
-  if (app_message_outbox_begin(&out) == APP_MSG_OK &&
-      pg_request(&s_model, out, NULL, 0, true)) {
+  if (app_message_outbox_begin(&out) != APP_MSG_OK) {
+    s_send = app_timer_register(100, send_view, NULL);
+    return;
+  }
+  if (pg_request(&s_model, out, s_target, s_through, s_restart)) {
+    if (s_forward) dict_write_uint32(out, MESSAGE_KEY_Index, 1);
     app_message_outbox_send();
   }
-  deadline(5000);
+  s_waiting = s_target[0] != 0;
+  deadline(s_waiting || s_restart ? 5000 : 0);
+}
+
+static void restart(void *context) {
+  s_timeout = NULL;
+  s_restart = true;
+  if (!s_send) send_view(NULL);
+}
+
+static void navigate(const char *chat, uint32_t through, bool forward) {
+  if (s_exiting) return;
+  strcpy(s_target, chat);
+  s_through = through;
+  s_forward = forward;
+  s_restart = false;
+  if (s_send) app_timer_cancel(s_send);
+  send_view(NULL);
+}
+
+static void failed(DictionaryIterator *out, AppMessageResult result, void *ctx) {
+  deadline(300);
 }
 
 // Only the lab sends this command. The mock data itself lives on the phone.
@@ -50,7 +80,9 @@ static void simulate(MenuIndex *index, int count) {
 }
 
 static void select_row(MenuLayer *menu, MenuIndex *index, void *data) {
-  simulate(index, 1);
+  if (index->row < s_model.list.count)
+    thread_open(&s_model, &s_model.chats[index->row], navigate);
+  else deadline(1);
 }
 
 static void burst(MenuLayer *menu, MenuIndex *index, void *data) {
@@ -58,7 +90,7 @@ static void burst(MenuLayer *menu, MenuIndex *index, void *data) {
 }
 
 static void receive(DictionaryIterator *in, void *context) {
-  if (!s_menu) return;
+  if (!s_menu || reader_receive(in)) return;
   int before = s_model.list.count;
   int row = menu_layer_get_selected_index(s_menu).row;
   char selected[sizeof(s_restore)] = "";
@@ -68,8 +100,14 @@ static void receive(DictionaryIterator *in, void *context) {
     deadline(200);
     return;
   }
+  if (change == PG_THREAD) {
+    s_waiting = !s_model.thread.ready;
+    deadline(s_waiting ? 5000 : 0);
+    thread_update();
+    return;
+  }
   if (change != PG_LIST) return;
-  deadline(s_model.list.ready ? 0 : 5000);
+  if (!s_waiting) deadline(s_model.list.ready ? 0 : 5000);
   int count = s_model.list.count;
   if (before && !count && !s_restore[0]) strcpy(s_restore, selected);
   if (count != before) menu_layer_reload_data(s_menu);
@@ -122,8 +160,12 @@ int main(void) {
 #endif
   app_message_register_inbox_received(receive);
   app_message_register_inbox_dropped(dropped);
+  app_message_register_outbox_failed(failed);
   app_message_open(2048, 256);
   deadline(5000);
   app_event_loop();
+  s_exiting = true;
+  if (s_send) app_timer_cancel(s_send);
+  thread_destroy();
   window_destroy(s_window);
 }

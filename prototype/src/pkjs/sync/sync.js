@@ -63,7 +63,7 @@ function create(model, send, onFailure) {
   var chat = '', view = 0, through = 0;
   var busy = false, connected = false;
 
-  var targetList, targetThread;
+  var targetList, targetThread, body;
   function refresh() {
     targetList = targetThread = null;
     pump();
@@ -72,7 +72,10 @@ function create(model, send, onFailure) {
   function pump() {
     if (busy || !connected) return;
     if (chat && !targetThread) targetThread = model.window(chat, through);
-    var edit = chat && next(thread, targetThread, chat, view);
+    // One requested range, serialized with row traffic on the same outbox.
+    var edit = body;
+    body = null;
+    if (!edit && chat) edit = next(thread, targetThread, chat, view);
     if (!edit) {
       if (!targetList) targetList = model.list();
       edit = next(list, targetList, '', 0);
@@ -90,6 +93,14 @@ function create(model, send, onFailure) {
   }
 
   function request(p) {
+    if (p.Command === 'get_text') {
+      var part = model.text(p.ChatId, p.MessageId, p.Index);
+      body = {packet: {Type: 'body', ChatId: p.ChatId, MessageId: p.MessageId,
+        Index: p.Index, SyncBytes: part ? part.bytes : 0, Text: part ? part.text : ''},
+        ack: function() {}};
+      pump();
+      return true;
+    }
     if (p.Command !== 'sync_start' && p.Command !== 'sync_view') return false;
     if (!connected || p.Command === 'sync_start') {
       list = mirror();

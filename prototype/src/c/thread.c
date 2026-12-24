@@ -1,0 +1,273 @@
+#include "thread.h"
+#include "reader.h"
+#include "list.h"
+#include <string.h>
+
+static PgModel *s_model;
+static Navigate s_navigate;
+static Window *s_window;
+static Layer *s_header;
+static MenuLayer *s_menu;
+static char s_title[48], s_chat[24];
+static bool s_group, s_follow, s_reloading, s_older, s_newer, s_changed;
+static int s_count;
+
+// Keep the last complete set of previews visible while the next page arrives.
+// The full prefixes stay in PgModel; no pointers into moving rows.
+typedef struct {
+  uint32_t id;
+  char preview[112], name[36], stamp[8];
+  uint8_t flags;
+  int16_t height, width;
+} Bubble;
+static Bubble s_rows[9];
+
+#define SIDE PBL_IF_ROUND_ELSE(32, 10)
+#define BG PBL_IF_COLOR_ELSE(GColorMayGreen, GColorWhite)
+#define BUBBLE_R 8
+#define TG_IN_BUBBLE GColorWhite
+#define TG_OUT_BUBBLE GColorMintGreen
+#define TG_SELECT_RING GColorBlueMoon
+#define TG_BUBBLE_SHADOW GColorDarkGreen
+#define TG_TEXT GColorBlack
+static void fill_polygon(GContext *ctx, GPoint *points, int count, GColor color) {
+  GPathInfo info = {(uint32_t)count, points};
+  GPath *path = gpath_create(&info);
+  if (!path) {
+    return;
+  }
+  graphics_context_set_fill_color(ctx, color);
+  gpath_draw_filled(ctx, path);
+  gpath_destroy(path);
+}
+static void draw_ticks(GContext *ctx, int x, int y, int count, GColor color) {
+  graphics_context_set_stroke_color(ctx, color);
+  for (int i = 0; i < count; i++) {
+    int ox = x + i * 4;
+    graphics_draw_line(ctx, GPoint(ox, y + 4), GPoint(ox + 2, y + 6));
+    graphics_draw_line(ctx, GPoint(ox + 2, y + 6), GPoint(ox + 7, y + 1));
+  }
+}
+static void draw_bubble_shape(GContext *ctx, GRect r, bool outgoing, bool tail, GColor fill) {
+  GCornerMask corners = GCornersAll;
+  if (tail) {
+    corners &= outgoing ? ~GCornerBottomRight : ~GCornerBottomLeft;
+  }
+  graphics_context_set_fill_color(ctx, fill);
+  graphics_fill_rect(ctx, r, BUBBLE_R, corners);
+  if (tail) {
+    int b = r.origin.y + r.size.h - 1;
+    if (outgoing) {
+      int e = r.origin.x + r.size.w;
+      GPoint pts[4] = {{e - 2, b - 9}, {e - 2, b}, {e + 5, b}, {e + 1, b - 3}};
+      fill_polygon(ctx, pts, 4, fill);
+    } else {
+      int e = r.origin.x;
+      GPoint pts[4] = {{e + 1, b - 9}, {e + 1, b}, {e - 6, b}, {e - 2, b - 3}};
+      fill_polygon(ctx, pts, 4, fill);
+    }
+  }
+}
+static void draw_bubble(GContext *ctx, GRect r, bool outgoing, bool tail, bool selected) {
+#ifdef PBL_COLOR
+  if (selected) {
+    // The selection ring is the bubble's own shape (tail included), 2px larger.
+    draw_bubble_shape(ctx, GRect(r.origin.x - 2, r.origin.y - 2, r.size.w + 4, r.size.h + 4), outgoing, tail,
+                      TG_SELECT_RING);
+  } else {
+    // A 1px darker edge under each bubble, like Telegram's soft shadow.
+    draw_bubble_shape(ctx, GRect(r.origin.x, r.origin.y + 1, r.size.w, r.size.h), outgoing, tail,
+                      TG_BUBBLE_SHADOW);
+  }
+  draw_bubble_shape(ctx, r, outgoing, tail, outgoing ? TG_OUT_BUBBLE : TG_IN_BUBBLE);
+#else
+  draw_bubble_shape(ctx, r, outgoing, false, TG_IN_BUBBLE);
+  graphics_context_set_stroke_color(ctx, TG_TEXT);
+  graphics_draw_round_rect(ctx, r, BUBBLE_R);
+  if (selected) {
+    graphics_draw_round_rect(ctx, GRect(r.origin.x + 1, r.origin.y + 1, r.size.w - 2, r.size.h - 2),
+                             BUBBLE_R - 1);
+    graphics_draw_round_rect(ctx, GRect(r.origin.x + 2, r.origin.y + 2, r.size.w - 4, r.size.h - 4),
+                             BUBBLE_R - 2);
+  }
+#endif
+}
+
+static void make_bubble(Bubble *b, const PgMessage *m, int width) {
+  b->id = m->id;
+  b->flags = m->flags;
+  time_t timestamp = m->time;
+  strftime(b->stamp, sizeof(b->stamp), "%H:%M", localtime(&timestamp));
+  strcpy(b->name, s_group && !(m->flags & PG_OUTGOING) ? m->sender : "");
+  int limit = width <= 144 ? 44 : 80;
+  int n = strlen(m->text);
+  if (n > limit) n = limit;
+  while (n && (m->text[n] & 0xc0) == 0x80) n--;
+  memcpy(b->preview, m->text, n);
+  strcpy(b->preview + n, (uint32_t)n < m->text_bytes ? "..." : "");
+  int inner = width - 2 * SIDE - 28;
+  GSize text = graphics_text_layout_get_content_size(b->preview,
+      fonts_get_system_font(FONT_KEY_GOTHIC_18), GRect(0, 0, inner, 400),
+      GTextOverflowModeWordWrap, GTextAlignmentLeft);
+  int w = text.w < 57 ? 57 : text.w;
+  if (b->name[0] && w < 84) w = 84;
+  b->width = (w < inner ? w : inner) + 14;
+  b->height = text.h + (b->name[0] ? 15 : 0) + 26;
+}
+
+static void header(Layer *layer, GContext *ctx) {
+  GRect r = layer_get_bounds(layer);
+  graphics_context_set_fill_color(ctx, PBL_IF_COLOR_ELSE(GColorCobaltBlue, GColorBlack));
+  graphics_fill_rect(ctx, r, 0, GCornerNone);
+  graphics_context_set_text_color(ctx, GColorWhite);
+  int pad = PBL_IF_ROUND_ELSE(66, 8);
+  graphics_draw_text(ctx, s_title, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
+      GRect(pad, PBL_IF_ROUND_ELSE(10, 3), r.size.w - 2 * pad, 23),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  if (s_newer) {
+    graphics_context_set_fill_color(ctx, GColorWhite);
+    graphics_fill_circle(ctx, GPoint(r.size.w - pad - 2, r.size.h / 2 + 3), 3);
+  }
+}
+
+static void draw(GContext *ctx, const Layer *cell, MenuIndex *index, void *data) {
+  GRect r = layer_get_bounds(cell);
+  graphics_context_set_fill_color(ctx, BG);
+  graphics_fill_rect(ctx, r, 0, GCornerNone);
+  if (index->row >= s_count) {
+    graphics_context_set_text_color(ctx, GColorBlack);
+    graphics_draw_text(ctx, "Loading...", fonts_get_system_font(FONT_KEY_GOTHIC_18),
+        GRect(0, 28, r.size.w, 25), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+    return;
+  }
+  Bubble *b = &s_rows[index->row];
+  bool out = b->flags & PG_OUTGOING;
+  int x = out ? r.size.w - SIDE - b->width : SIDE;
+  draw_bubble(ctx, GRect(x, 3, b->width, b->height), out, true, menu_cell_layer_is_highlighted(cell));
+  int y = 3;
+  if (b->name[0]) {
+    graphics_context_set_text_color(ctx, PBL_IF_COLOR_ELSE(GColorCobaltBlue, GColorBlack));
+    graphics_draw_text(ctx, b->name, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+        GRect(x + 7, y, b->width - 14, 17), GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+    y += 15;
+  }
+  graphics_context_set_text_color(ctx, GColorBlack);
+  graphics_draw_text(ctx, b->preview, fonts_get_system_font(FONT_KEY_GOTHIC_18),
+      GRect(x + 7, y, b->width - 14, b->height - y - 10),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+  GColor meta = PBL_IF_COLOR_ELSE(out ? GColorIslamicGreen : GColorDarkGray, GColorBlack);
+  graphics_context_set_text_color(ctx, meta);
+  graphics_draw_text(ctx, b->stamp, fonts_get_system_font(FONT_KEY_GOTHIC_14),
+      GRect(x, b->height - 15, b->width - (out ? 22 : 7), 18),
+      GTextOverflowModeFill, GTextAlignmentRight, NULL);
+  if (out) draw_ticks(ctx, x + b->width - 18, b->height - 10, b->flags & PG_READ ? 2 : 1, meta);
+}
+
+static uint16_t rows(MenuLayer *menu, uint16_t section, void *data) {
+  return s_count ? s_count : 1;
+}
+
+static int16_t height(MenuLayer *menu, MenuIndex *index, void *data) {
+  return index->row < s_count ? s_rows[index->row].height + 6 : 100;
+}
+
+static void open_message(MenuLayer *menu, MenuIndex *index, void *data) {
+  if (index->row >= s_count) return;
+  for (int i = 0; i < s_model->thread.count; i++) {
+    PgMessage *m = &s_model->messages[i];
+    if (m->id == s_rows[index->row].id) {
+      reader_open(s_chat, m);
+      return;
+    }
+  }
+}
+
+static void changed(MenuLayer *menu, MenuIndex index, MenuIndex old, void *data) {
+  if (s_reloading || !s_count || index.row >= s_count) return;
+  uint32_t end = s_rows[s_count - 1].id;
+  if (!index.row && s_older) {
+    s_follow = false;
+    s_navigate(s_chat, s_rows[s_count / 2].id, false);
+  } else if (index.row == s_count - 1) {
+    s_follow = !s_newer;
+    s_navigate(s_chat, s_newer ? end : 0, s_newer);
+  } else if (s_follow) {
+    s_follow = false;
+    s_navigate(s_chat, end, false);
+  }
+}
+
+void thread_update(void) {
+  if (!s_menu || strcmp(s_chat, s_model->chat_id)) return;
+  if (!s_model->thread.ready) {
+    s_changed = true;
+    return;
+  }
+  s_older = s_model->thread.older;
+  s_newer = s_model->thread.newer;
+  layer_mark_dirty(s_header);
+  // A new-message indicator alone must not recenter the reader's selection.
+  if (!s_changed) return;
+  s_changed = false;
+  int old = menu_layer_get_selected_index(s_menu).row;
+  uint32_t anchor = old < s_count ? s_rows[old].id : 0;
+  s_count = s_model->thread.count;
+  int select = s_count ? s_count - 1 : 0;
+  int width = layer_get_bounds(menu_layer_get_layer(s_menu)).size.w;
+  for (int i = 0; i < s_count; i++) {
+    make_bubble(&s_rows[i], &s_model->messages[i], width);
+    if (!s_follow && s_rows[i].id == anchor) select = i;
+  }
+  s_reloading = true;
+  menu_layer_reload_data(s_menu);
+  menu_layer_set_selected_index(s_menu, MenuIndex(0, select),
+      s_follow && PBL_IF_ROUND_ELSE(false, true) ? MenuRowAlignBottom : MenuRowAlignCenter, false);
+  s_reloading = false;
+}
+
+static void load(Window *window) {
+  window_set_background_color(window, BG);
+  Layer *root = window_get_root_layer(window);
+  GRect b = layer_get_bounds(root);
+  s_header = layer_create(GRect(0, 0, b.size.w, HEADER_H));
+  layer_set_update_proc(s_header, header);
+  layer_add_child(root, s_header);
+  s_menu = menu_layer_create(GRect(0, HEADER_H, b.size.w, b.size.h - HEADER_H));
+  menu_layer_set_center_focused(s_menu, PBL_IF_ROUND_ELSE(true, false));
+  menu_layer_set_normal_colors(s_menu, BG, GColorBlack);
+  menu_layer_set_callbacks(s_menu, NULL, (MenuLayerCallbacks){
+    .get_num_rows = rows, .get_cell_height = height, .draw_row = draw,
+    .select_click = open_message, .selection_changed = changed,
+  });
+  menu_layer_set_click_config_onto_window(s_menu, window);
+  layer_add_child(root, menu_layer_get_layer(s_menu));
+}
+
+static void unload(Window *window) {
+  menu_layer_destroy(s_menu);
+  s_menu = NULL;
+  layer_destroy(s_header);
+  s_navigate("", 0, false);
+}
+
+void thread_open(PgModel *model, PgChat *chat, Navigate navigate) {
+  if (!s_window) {
+    s_window = window_create();
+    window_set_window_handlers(s_window, (WindowHandlers){.load = load, .unload = unload});
+  }
+  s_model = model;
+  s_navigate = navigate;
+  strcpy(s_title, chat->title);
+  strcpy(s_chat, chat->id);
+  s_follow = true;
+  s_count = 0;
+  s_changed = true;
+  s_newer = s_older = false;
+  window_stack_push(s_window, false);
+  s_navigate(s_chat, 0, false);
+}
+
+void thread_destroy(void) {
+  reader_destroy();
+  if (s_window) window_destroy(s_window);
+}

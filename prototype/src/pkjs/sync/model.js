@@ -118,6 +118,14 @@ function create() {
     return m ? textRange(m.text, 1024, number(offset)) : null;
   }
 
+  // Walk by position, not message ID arithmetic: Telegram IDs can have gaps.
+  function advance(id, anchor) {
+    var rows = messages(id);
+    var pos = 0;
+    while (pos < rows.length && rows[pos].id <= anchor) pos++;
+    return rows.length ? rows[Math.min(rows.length - 1, pos + 3)].id : 0;
+  }
+
   function list() {
     var rows = Object.keys(chats).map(function(id) { return chats[id]; }).sort(byRecent);
     return {rows: rows.slice(0, 20).map(chatRow), older: rows.length > 20, newer: false};
@@ -138,7 +146,7 @@ function create() {
   }
 
   return {putChat: putChat, removeChat: removeChat, putMessage: putMessage,
-          removeMessage: removeMessage, list: list, window: window, text: text};
+          removeMessage: removeMessage, list: list, window: window, text: text, advance: advance};
 }
 
 module.exports = {create: create};

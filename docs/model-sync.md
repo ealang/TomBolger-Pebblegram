@@ -1,20 +1,23 @@
 # Pebblegram model and sync prototype
 
 The phone owns conversation and message data. The watch holds a bounded copy for
-rendering. [Pebblegram Lab](../prototype) runs the conversation list on this
+rendering. [Pebblegram Lab](../prototype) runs the list and conversations on this
 model with a simulated phone feed. Build with `cd prototype && pebble build`.
 The lab has a separate UUID, contains no Telegram or voice client, and does
 not replace the main app. Source paths below are relative to `prototype/`.
 
-## Trying the list
+## Trying the lab
 
-Twenty synthetic conversations load progressively. Every ten seconds a
-message moves a conversation to the top. Scroll away from the top and check
-the highlight stays with the selected chat. Press Select to inject a message
-into that chat, or hold Select for a burst of twelve. The phone emits twelve
-events; the sender coalesces intermediate states while waiting for an ACK.
-Watch the unread badge, preview and ordering. Reopening the app restarts the
-simulation. Selecting a chat does not yet open a conversation.
+Twenty synthetic conversations load progressively. Select opens a conversation;
+hold Select on the list to inject a burst of twelve. Every ten seconds another
+message arrives, targeting the open conversation if there is one.
+
+Each chat starts with 36 messages. The watch initially follows the latest nine.
+Scroll up to pin history and move through overlapping windows. A dot in the
+header means newer messages are available. Scroll back down to resume following.
+Select a bubble for the full text; Back returns to the same thread, then the list.
+The "Field notes" message (#35) has numbered paragraphs and an END 18 marker
+to check long reads and UTF-8 boundaries. The simulator resets on restart.
 
 ## Data
 
@@ -44,7 +47,8 @@ simulation. Selecting a chat does not yet open a conversation.
 
 1. Use `pg_request` to write a watch request: `sync_start` on launch or recovery,
    `sync_view` on navigation. ChatId is empty for the list. MessageId is the
-   history bound. A new SyncView number identifies each navigation.
+   history bound. Index=1 advances up to four actual messages past that ID.
+   A new SyncView number identifies each navigation.
 2. Create the phone sender with `sync.create(model, send, onFailure)`. Pass
    named AppMessage dictionaries to `request` and call `refresh()` after each
    batch of model changes. This diffs local state; it never fetches Telegram.
@@ -57,11 +61,16 @@ simulation. Selecting a chat does not yet open a conversation.
    ready means a batch finished, not that Telegram is online. Old thread
    packets are ignored. On PG_RESYNC request a fresh start. A transport failure
    pauses sending; the next request rebuilds both mirrors from scratch.
+5. `get_text` requests bytes starting at Index for a specific chat and message.
+   The sender serializes each body response with normal sync. The watch copies
+   its existing prefix, requests the remainder in UTF-8 ranges and updates the
+   native ScrollLayer/TextLayer as each arrives. The lab reader allocates only
+   for the open message, up to 16 KiB. The simulator does not edit text in
+   place; add a revision check before supporting live edits during a transfer.
 
 From the repository root, run `node --test test/*.test.js` with a C compiler. The simulator replays
 JavaScript packets through the watch receiver with a host Dictionary shim.
 It does not exercise Bluetooth, the UI, or a real Telegram session.
 
-Next: wire the message list to the model and simulate opening a conversation.
-History fetches, full-text transfers, image delivery, additional recently viewed
-caches, phone eviction policy and the Telegram adapter are later steps.
+Recent-chat caching, images, phone eviction policy and a real Telegram adapter
+are not part of this lab yet.
