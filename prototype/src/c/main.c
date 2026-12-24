@@ -95,6 +95,17 @@ static void receive(DictionaryIterator *in, void *context) {
   int row = menu_layer_get_selected_index(s_menu).row;
   char selected[sizeof(s_restore)] = "";
   if (row < before) strcpy(selected, s_model.chats[row].id);
+  // A plain MenuLayer pan moves the viewport, not the selection. Anchor on
+  // a visible chat other than the one being promoted. Keep the very top fixed.
+  ScrollLayer *scroll = menu_layer_get_scroll_layer(s_menu);
+  GPoint offset = scroll_layer_get_content_offset(scroll);
+  int first = offset.y < 0 ? -offset.y / CHAT_ROW_H : 0;
+  char anchor[sizeof(s_restore)] = "";
+  if (first > 0 && first < before) {
+    Tuple *moving = dict_find(in, MESSAGE_KEY_ChatId);
+    if (moving && !strcmp(s_model.chats[first].id, moving->value->cstring)) first++;
+    if (first < before) strcpy(anchor, s_model.chats[first].id);
+  }
   PgChange change = pg_apply(&s_model, in);
   if (change == PG_RESYNC) {
     deadline(200);
@@ -111,13 +122,16 @@ static void receive(DictionaryIterator *in, void *context) {
   int count = s_model.list.count;
   if (before && !count && !s_restore[0]) strcpy(s_restore, selected);
   if (count != before) menu_layer_reload_data(s_menu);
-  // The selected conversation follows its ID through reorders, not its index.
+  // Do not let a stale highlight pull the viewport back across the list.
   const char *target = s_restore[0] ? s_restore : selected;
   for (int i = 0; i < count; i++) {
+    if (anchor[0] && i != first && !strcmp(s_model.chats[i].id, anchor)) {
+      offset.y += (first - i) * CHAT_ROW_H;
+      scroll_layer_set_content_offset(scroll, offset, false);
+    }
     if (!strcmp(s_model.chats[i].id, target)) {
-      if (i != row) menu_layer_set_selected_index(s_menu, MenuIndex(0, i), MenuRowAlignCenter, false);
+      if (i != row) menu_layer_set_selected_index(s_menu, MenuIndex(0, i), MenuRowAlignNone, false);
       s_restore[0] = 0;
-      break;
     }
   }
   if (s_model.list.ready) s_restore[0] = 0;

@@ -11,6 +11,8 @@ static MenuLayer *s_menu;
 static char s_title[48], s_chat[24];
 static bool s_group, s_follow, s_reloading, s_older, s_newer, s_changed;
 static int s_count;
+static bool s_free_scroll;
+static AppTimer *s_settle;
 
 // Keep the last complete set of previews visible while the next page arrives.
 // The full prefixes stay in PgModel; no pointers into moving rows.
@@ -182,8 +184,91 @@ static void open_message(MenuLayer *menu, MenuIndex *index, void *data) {
   }
 }
 
+static int row_top(int index) {
+  int y = 0;
+  for (int i = 0; i < index; ++i) y += s_rows[i].height + 6;
+  return y;
+}
+
+static int viewport_height(void) {
+  return layer_get_frame(menu_layer_get_layer(s_menu)).size.h;
+}
+
+static int scroll_y(void) {
+  return -scroll_layer_get_content_offset(menu_layer_get_scroll_layer(s_menu)).y;
+}
+
+static int middle_row(int top) {
+  int middle = top + viewport_height() / 2;
+  int row = 0;
+  while (row + 1 < s_count && row_top(row + 1) <= middle) ++row;
+  return row;
+}
+
+static void cancel_settle(void) {
+  if (s_settle) app_timer_cancel(s_settle);
+  s_settle = NULL;
+}
+
+#if defined(PBL_PLATFORM_EMERY) && defined(_PBL_API_EXISTS_touch_service_subscribe)
+// Plain menus scroll freely on touch. Unlike the round, center-focused
+// carousel, a pan does not fire selection_changed. Observe the system pan
+// without replacing native touch handling, including its inertial scrolling.
+static int s_last_y;
+
+static void settled(void *context) {
+  s_settle = NULL;
+  if (!s_menu || !s_count || !s_free_scroll || window_stack_get_top_window() != s_window) return;
+  int top = scroll_y();
+  if (s_last_y != top) {
+    s_last_y = top;
+    s_settle = app_timer_register(100, settled, NULL);
+    return;
+  }
+  int bottom = row_top(s_count) - viewport_height();
+  if (top <= 1 && s_older) {
+    s_navigate(s_chat, s_rows[s_count / 2].id, false);
+  } else if (top >= bottom - 1) {
+    s_follow = !s_newer;
+    s_free_scroll = !s_follow;
+    s_navigate(s_chat, s_newer ? s_rows[s_count - 1].id : 0, s_newer);
+  }
+}
+
+static void observe_touch(const TouchEvent *event, void *context) {
+  static int start;
+  static bool down, dragging;
+  if (event->type == TouchEvent_Touchdown) {
+    down = !event->non_navigational && window_stack_get_top_window() == s_window && s_count;
+    dragging = false;
+    start = event->y;
+    return;
+  }
+  if (!down || !s_menu || !s_count || window_stack_get_top_window() != s_window) return;
+  if (event->type == TouchEvent_PositionUpdate && !dragging &&
+      (event->y > start + 8 || event->y < start - 8)) {
+    dragging = true;
+    cancel_settle();
+    s_free_scroll = true;
+    if (s_follow) {
+      s_follow = false;
+      s_navigate(s_chat, s_rows[s_count - 1].id, false);
+    }
+  }
+  if (event->type == TouchEvent_Liftoff) {
+    down = false;
+    if (dragging) {
+      s_last_y = scroll_y();
+      s_settle = app_timer_register(130, settled, NULL);
+    }
+  }
+}
+#endif
+
 static void changed(MenuLayer *menu, MenuIndex index, MenuIndex old, void *data) {
   if (s_reloading || !s_count || index.row >= s_count) return;
+  cancel_settle();
+  s_free_scroll = false;
   uint32_t end = s_rows[s_count - 1].id;
   if (!index.row && s_older) {
     s_follow = false;
@@ -209,7 +294,11 @@ void thread_update(void) {
   // A new-message indicator alone must not recenter the reader's selection.
   if (!s_changed) return;
   s_changed = false;
-  int old = menu_layer_get_selected_index(s_menu).row;
+  // Keep the same bubble at the same pixel when a page is added above
+  // or below. The selected item can be nowhere near the visible rows.
+  int y = scroll_y();
+  int old = s_free_scroll ? middle_row(y) : menu_layer_get_selected_index(s_menu).row;
+  int relative = row_top(old < s_count ? old : 0) - y;
   uint32_t anchor = old < s_count ? s_rows[old].id : 0;
   s_count = s_model->thread.count;
   int select = s_count ? s_count - 1 : 0;
@@ -220,8 +309,14 @@ void thread_update(void) {
   }
   s_reloading = true;
   menu_layer_reload_data(s_menu);
-  menu_layer_set_selected_index(s_menu, MenuIndex(0, select),
-      s_follow && PBL_IF_ROUND_ELSE(false, true) ? MenuRowAlignBottom : MenuRowAlignCenter, false);
+  if (s_free_scroll) {
+    menu_layer_set_selected_index(s_menu, MenuIndex(0, select), MenuRowAlignNone, false);
+    scroll_layer_set_content_offset(menu_layer_get_scroll_layer(s_menu),
+        GPoint(0, relative - row_top(select)), false);
+  } else {
+    menu_layer_set_selected_index(s_menu, MenuIndex(0, select),
+        s_follow && PBL_IF_ROUND_ELSE(false, true) ? MenuRowAlignBottom : MenuRowAlignCenter, false);
+  }
   s_reloading = false;
 }
 
@@ -241,9 +336,16 @@ static void load(Window *window) {
   });
   menu_layer_set_click_config_onto_window(s_menu, window);
   layer_add_child(root, menu_layer_get_layer(s_menu));
+#if defined(PBL_PLATFORM_EMERY) && defined(_PBL_API_EXISTS_touch_service_subscribe)
+  touch_service_subscribe(observe_touch, NULL);
+#endif
 }
 
 static void unload(Window *window) {
+  cancel_settle();
+#if defined(PBL_PLATFORM_EMERY) && defined(_PBL_API_EXISTS_touch_service_subscribe)
+  touch_service_unsubscribe();
+#endif
   menu_layer_destroy(s_menu);
   s_menu = NULL;
   layer_destroy(s_header);
@@ -260,6 +362,7 @@ void thread_open(PgModel *model, PgChat *chat, Navigate navigate) {
   strcpy(s_title, chat->title);
   strcpy(s_chat, chat->id);
   s_follow = true;
+  s_free_scroll = false;
   s_count = 0;
   s_changed = true;
   s_newer = s_older = false;

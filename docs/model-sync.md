@@ -74,3 +74,19 @@ It does not exercise Bluetooth, the UI, or a real Telegram session.
 
 Recent-chat caching, images, phone eviction policy and a real Telegram adapter
 are not part of this lab yet.
+
+## Touch regression check (Time 2)
+
+Use real touch input or QEMU absolute pointer events, not emulated buttons.
+The native non-centered menu can move without changing its selected row.
+
+1. Scroll the list down with buttons. Pan back to the top and wait for two
+   new arrivals. The top stays visible; the highlight may remain offscreen.
+2. Open a thread and drag down about 150 pixels. Wait at least ten seconds.
+   The newer-message dot should appear with no movement of the bubbles.
+3. Pan to the oldest loaded message. After the fling settles, keep dragging
+   into older history, then reverse direction. The bubble at the center
+   should stay in place as the adjacent page arrives. At the live end the
+   next incoming message should be visible automatically.
+4. Open Field notes and swipe repeatedly until END 18, including fast flicks.
+   Stay there for another arrival. Back should still return to the thread.
