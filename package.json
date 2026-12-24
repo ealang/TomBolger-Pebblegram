@@ -73,7 +73,11 @@
       "LIVE_VOICE_EVENT",
       "LIVE_VOICE_TEXT",
       "LIVE_VOICE_INDEX",
-      "LIVE_VOICE_END"
+      "LIVE_VOICE_END",
+      "SyncView",
+      "SyncTime",
+      "SyncBytes",
+      "SyncFlags"
     ],
     "resources": {
       "media": [

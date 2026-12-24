@@ -1,0 +1,144 @@
+// Normalized phone state. Neither Telegram objects nor watch layout live here.
+// Chat IDs include the peer type (e.g. "g:42"); message IDs are scoped to a chat.
+function key(value) {
+  if (typeof value !== 'string' || !/^[a-zA-Z0-9:_-]{1,23}$/.test(value)) {
+    throw new Error('invalid key');
+  }
+  return value;
+}
+
+function number(value) {
+  if (!Number.isInteger(value) || value < 0 || value > 2147483647) {
+    throw new Error('invalid number');
+  }
+  return value;
+}
+
+function messageId(value) {
+  if (!number(value)) throw new Error('missing message id');
+  return value;
+}
+
+// A wire prefix must fit including its C terminator. Never split a code point.
+function textRange(value, limit, offset) {
+  var text = String(value || '').replace(/\0/g, '\uFFFD');
+  var bytes = 0, start = offset ? -1 : 0, end = 0;
+  for (var i = 0; i < text.length;) {
+    var cp = text.codePointAt(i);
+    bytes += cp < 128 ? 1 : cp < 2048 ? 2 : cp < 65536 ? 3 : 4;
+    i += cp > 65535 ? 2 : 1;
+    if (bytes === offset) start = i;
+    if (bytes <= offset + limit) end = i;
+  }
+  if (start < 0) throw new Error('invalid UTF-8 offset');
+  return {text: text.slice(start, end), bytes: bytes};
+}
+
+function clip(text, limit) {
+  return textRange(text, limit, 0).text;
+}
+
+function chatRow(chat) {
+  return {
+    ChatId: chat.id, Sender: clip(chat.title, 47), Text: clip(chat.preview, 71),
+    MessageId: number(chat.lastId || 0), SyncTime: number(chat.time || 0),
+    UnreadCount: number(chat.unread || 0), ImageToken: chat.avatar ? key(chat.avatar) : '',
+    SyncFlags: (chat.pinned ? 1 : 0) | (chat.muted ? 2 : 0) | (chat.group ? 4 : 0) |
+               (chat.unreadMark ? 8 : 0) | (chat.outgoing ? 16 : 0) | (chat.read ? 32 : 0)
+  };
+}
+
+function messageRow(chatId, m) {
+  var body = textRange(m.text, 459, 0);
+  return {
+    ChatId: chatId, MessageId: m.id, Sender: clip(m.sender, 35),
+    Text: body.text, SyncBytes: body.bytes, SyncTime: number(m.time || 0),
+    SyncFlags: (m.outgoing ? 16 : 0) | (m.read ? 32 : 0) | (m.edited ? 64 : 0),
+    Reactions: clip(m.reactions, 63), ReplyTo: number(m.replyTo || 0),
+    ReplySender: clip(m.replySender, 35), ReplyText: clip(m.replyText, 95),
+    ForwardSender: clip(m.forwardSender, 35), ForwardText: clip(m.forwardText, 95),
+    ImageToken: m.image ? key(m.image) : '',
+    ImageWidth: number(m.width || 0), ImageHeight: number(m.height || 0)
+  };
+}
+
+function byRecent(a, b) {
+  return Number(!!b.pinned) - Number(!!a.pinned) ||
+         (a.pinned && (a.pinOrder || 0) - (b.pinOrder || 0)) ||
+         (b.time || 0) - (a.time || 0) || a.id.localeCompare(b.id);
+}
+
+function create() {
+  var chats = Object.create(null);
+  var history = Object.create(null);
+
+  function putChat(chat) {
+    var id = key(chat.id);
+    chats[id] = Object.assign({}, chat);
+  }
+
+  function removeChat(id) {
+    delete chats[id];
+    delete history[id];
+  }
+
+  function setLast(chat, last) {
+    chat.lastId = last ? last.id : 0;
+    chat.preview = last ? last.text || (last.image ? '[photo]' : '') : '';
+    chat.time = last ? last.time : 0;
+    chat.outgoing = !!(last && last.outgoing);
+    chat.read = !!(last && last.read);
+  }
+
+  // Backfill and live events share the same index. An old edit must not bump
+  // the conversation. The adapter supplies unread counts, never infer +1.
+  function putMessage(id, message) {
+    var chat = chats[id];
+    if (!chat) throw new Error('unknown conversation');
+    if (!history[id]) history[id] = Object.create(null);
+    history[id][messageId(message.id)] = Object.assign({}, message);
+    if (message.id >= (chat.lastId || 0)) setLast(chat, message);
+  }
+
+  function messages(id) {
+    var index = history[id] || {};
+    return Object.keys(index).map(function(k) { return index[k]; })
+      .sort(function(a, b) { return a.id - b.id; });
+  }
+
+  function removeMessage(id, mid) {
+    if (!history[id] || !history[id][mid]) return;
+    delete history[id][mid];
+    if (chats[id].lastId === mid) setLast(chats[id], messages(id).pop());
+  }
+
+  // The reader can resume at the byte length of the prefix it already has.
+  function text(id, mid, offset) {
+    var m = history[id] && history[id][messageId(mid)];
+    return m ? textRange(m.text, 1024, number(offset)) : null;
+  }
+
+  function list() {
+    var rows = Object.keys(chats).map(function(id) { return chats[id]; }).sort(byRecent);
+    return {rows: rows.slice(0, 20).map(chatRow), older: rows.length > 20, newer: false};
+  }
+
+  // A fixed upper bound keeps new arrivals from displacing history being read.
+  // No upper bound means follow the latest messages.
+  function window(id, through) {
+    var rows = messages(id);
+    var end = rows.length;
+    if (through) while (end && rows[end - 1].id > through) end--;
+    var start = Math.max(0, end - 9);
+    return {
+      rows: rows.slice(start, end).map(function(m) { return messageRow(id, m); }),
+      older: start > 0 || !!(chats[id] && chats[id].hasOlder),
+      newer: end < rows.length
+    };
+  }
+
+  return {putChat: putChat, removeChat: removeChat, putMessage: putMessage,
+          removeMessage: removeMessage, list: list, window: window, text: text};
+}
+
+module.exports = {create: create};
