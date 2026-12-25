@@ -37,7 +37,7 @@ static GFont message_font(uint8_t size) {
 void thread_set_text_sizes(uint8_t bubbles, uint8_t reader) {
   if (reader <= 3 && reader != s_reader_size) {
     s_reader_size = reader;
-    long_text_window_set_font(message_font(reader));
+    reader_set_font(message_font(reader));
   }
   if (bubbles > 3 || bubbles == s_bubble_size) return;
   s_bubble_size = bubbles;
@@ -274,14 +274,7 @@ static void open_by_id(uint32_t id, bool quote) {
   for (int i = 0; i < s_model->thread.count; i++) {
     PgMessage *m = &s_model->messages[i];
     if (m->id == id) {
-      GFont font = message_font(s_reader_size);
-#ifdef LIVE_MIC
-      if (quote) {
-        compose_quote(s_chat, m, font);
-        return;
-      }
-#endif
-      reader_open(s_chat, m, font);
+      reader_open(s_chat, m, message_font(s_reader_size), quote);
       return;
     }
   }
@@ -398,6 +391,9 @@ static void held(void *context) {
 }
 
 static void observe_touch(const TouchEvent *event, void *context) {
+#ifdef LIVE_MIC
+  reader_touch(event);
+#endif
   if (event->type == TouchEvent_Touchdown) {
     cancel_hold();
     s_start = GPoint(event->x, event->y);

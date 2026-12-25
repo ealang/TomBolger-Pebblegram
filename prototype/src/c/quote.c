@@ -1,7 +1,7 @@
 #include "compose.h"
 #ifdef LIVE_MIC
 #include "quote.h"
-#include "reader.h"
+#include "long_text_window.h"
 #include "list.h"
 #include "voice.h"
 
@@ -34,26 +34,21 @@ static void title(const char *label) {
   layer_mark_dirty(s_title);
 }
 
-static void unload(Window *window) {
+bool quote_active(void) { return s_window != NULL; }
+
+void quote_detach(void) {
+  if (!s_window) return;
   s_window = NULL;
-  reader_detach();
   voice_cancel();
-  window_set_click_config_provider(window, NULL);
-  long_text_layer_destroy(s_original);
   long_text_layer_destroy(s_draft);
   layer_destroy(s_title);
-  window_destroy(window);
   if (s_done) s_done(false, NULL);  // e.g. logout or system Back
-}
-
-void quote_close(void) {
-  if (s_window) window_stack_remove(s_window, false);
 }
 
 static void finish(bool submit, const char *error) {
   QuoteDone done = s_done;
   s_done = NULL;
-  quote_close();
+  long_text_window_close();
   done(submit, error);
 }
 
@@ -137,43 +132,35 @@ static void clicks(void *context) {
   window_single_click_subscribe(BUTTON_ID_BACK, back_click);
 }
 
-void quote_open(const char *chat, const PgMessage *message, GFont font, QuoteDone done) {
-  if (message->text_bytes > 16384) {
-    done(false, "Message exceeds 16 KiB.");
-    return;
-  }
-  Window *window = window_create();
-  if (!window) {
-    done(false, "Could not open reply");
-    return;
-  }
+void quote_open(GFont font, QuoteDone done) {
+  Window *window = window_stack_get_top_window();
+  s_original = long_text_window_get_layer();
   Layer *root = window_get_root_layer(window);
   GRect box = layer_get_bounds(root);
   s_title = layer_create(GRect(0, 0, box.size.w, HEADER_H));
   box.origin.y = TOP;
   box.size.h -= TOP;
-  s_original = long_text_layer_create(window, box, font, message->text, 0);
   s_draft = long_text_layer_create(window, box, font, "", 0);
-  if (!s_original || !s_draft || !s_title) {
-    window_set_click_config_provider(window, NULL);
-    long_text_layer_destroy(s_original);
+  ScrollLayer *scroll = long_text_layer_get_scroll_layer(s_original);
+  if (!s_draft || !s_title) {
+    scroll_layer_set_click_config_onto_window(scroll, window);
     long_text_layer_destroy(s_draft);
     if (s_title) layer_destroy(s_title);
-    window_destroy(window);
     done(false, "Could not open reply");
     return;
   }
   s_window = window;
   s_done = done;
-  window_set_window_handlers(window, (WindowHandlers){.unload = unload});
   layer_set_update_proc(s_title, header);
-  title("Quote reply");
   ScrollLayerCallbacks callbacks = {.click_config_provider = clicks};
-  scroll_layer_set_callbacks(long_text_layer_get_scroll_layer(s_original), callbacks);
+  scroll_layer_set_callbacks(scroll, callbacks);
   scroll_layer_set_callbacks(long_text_layer_get_scroll_layer(s_draft), callbacks);
+  // Keep the original document, its fetch in progress and its scroll offset.
+  Layer *original = scroll_layer_get_layer(scroll);
+  GRect frame = layer_get_frame(original);
+  frame.origin.y = TOP;
+  layer_set_frame(original, frame);
   show(false);
-  window_stack_push(window, false);
-  reader_fetch(chat, message, s_original);
   record();
 }
 #endif

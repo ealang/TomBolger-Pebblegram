@@ -1,4 +1,8 @@
 #include "reader.h"
+#include "compose.h"
+#ifdef LIVE_MIC
+#include "quote.h"
+#endif
 #include "long_text_window.h"
 #include "message_keys.auto.h"
 #include <string.h>
@@ -10,21 +14,67 @@ static char s_chat[24];
 static uint32_t s_id, s_used, s_total;
 static int s_tries;
 
-static LongTextLayer *s_target;
+static GFont s_font;
 
-void reader_detach(void) {
-  s_target = NULL;
+void reader_set_font(GFont font) {
+  s_font = font;
+  long_text_window_set_font(font);
+}
+
+#ifdef LIVE_MIC
+static Window *s_reader;
+static AppTimer *s_hold;
+static GPoint s_down;
+
+static bool reading(void) {
+  return s_reader && window_stack_get_top_window() == s_reader && !quote_active();
+}
+
+static void cancel_hold(void) {
+  if (s_hold) app_timer_cancel(s_hold);
+  s_hold = NULL;
+}
+
+static void reply(void *context) {
+  s_hold = NULL;
+  if (reading()) compose_quote(s_chat, s_id, s_font);
+}
+
+static void held(ClickRecognizerRef recognizer, void *context) {
+  cancel_hold();
+  reply(NULL);
+}
+
+static void clicks(void *context) {
+  window_long_click_subscribe(BUTTON_ID_SELECT, 550, held, NULL);
+}
+
+// Only a fresh stationary press qualifies. Once a drag starts, pausing
+// mid-scroll cannot rearm the hold until the finger lifts and touches again.
+void reader_touch(const TouchEvent *event) {
+  if (event->type == TouchEvent_Touchdown) {
+    cancel_hold();
+    if (!reading() || event->non_navigational) return;
+    s_down = GPoint(event->x, event->y);
+    s_hold = app_timer_register(750, reply, NULL);
+  } else if (s_hold && (event->type == TouchEvent_Liftoff || event->non_navigational ||
+             abs(event->x - s_down.x) > 8 || abs(event->y - s_down.y) > 8)) {
+    cancel_hold();
+  }
+}
+#endif
+
+static void closed(void *context) {
+#ifdef LIVE_MIC
+  cancel_hold();
+  s_reader = NULL;
+  quote_detach();
+#endif
   if (s_timer) app_timer_cancel(s_timer);
   s_timer = NULL;
 }
 
-static void closed(void *context) { reader_detach(); }
-
 static void show_error(const char *message) {
-  if (s_target) {
-    long_text_layer_set_text(s_target, message);
-    return;
-  }
   if (!long_text_window_set_text(message)) {
     // If the old document filled the heap, release it before retrying.
     long_text_window_close();
@@ -73,7 +123,7 @@ bool reader_receive(DictionaryIterator *in) {
     show_error("Message changed. Go back and reopen it.");
     return true;
   }
-  if (!(s_target ? long_text_layer_append(s_target, body) : long_text_window_append(body))) {
+  if (!long_text_window_append(body)) {
     show_error("Could not display the entire message.");
     return true;
   }
@@ -83,7 +133,7 @@ bool reader_receive(DictionaryIterator *in) {
   return true;
 }
 
-void reader_open(const char *chat, const PgMessage *message, GFont font) {
+void reader_open(const char *chat, const PgMessage *message, GFont font, bool quote) {
   if (message->text_bytes > 16384) {
     long_text_window_open("Message exceeds 16 KiB.", font, NULL, NULL);
     return;
@@ -92,16 +142,20 @@ void reader_open(const char *chat, const PgMessage *message, GFont font) {
     long_text_window_open("Could not open message.", NULL, NULL, NULL);
     return;
   }
-  reader_fetch(chat, message, NULL);
-}
-
-void reader_fetch(const char *chat, const PgMessage *message, LongTextLayer *target) {
-  reader_detach();
-  s_target = target;
   strcpy(s_chat, chat);
   s_id = message->id;
   s_used = strlen(message->text);
   s_total = message->text_bytes;
   s_tries = 0;
+  s_font = font;
+#ifdef LIVE_MIC
+  s_reader = window_stack_get_top_window();
+  ScrollLayer *scroll = long_text_layer_get_scroll_layer(long_text_window_get_layer());
+  scroll_layer_set_callbacks(scroll, (ScrollLayerCallbacks){.click_config_provider = clicks});
+  scroll_layer_set_click_config_onto_window(scroll, s_reader);
+#endif
   request(NULL);
+#ifdef LIVE_MIC
+  if (quote) reply(NULL);
+#endif
 }

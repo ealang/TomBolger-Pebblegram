@@ -113,8 +113,8 @@ static bool begin(const char *chat, uint32_t reply) {
 }
 
 #ifdef LIVE_MIC
-void compose_quote(const char *chat, const PgMessage *message, GFont font) {
-  if (begin(chat, message->id)) quote_open(chat, message, font, reviewed);
+void compose_quote(const char *chat, uint32_t reply, GFont font) {
+  if (begin(chat, reply)) quote_open(font, reviewed);
 }
 #endif
 
@@ -197,7 +197,6 @@ void compose_deinit(void) {
 #ifdef LIVE_MIC
   unobstructed_area_service_unsubscribe();
   voice_deinit();
-  quote_close();
 #else
   if (s_session) dictation_session_destroy(s_session);
 #endif

@@ -3,7 +3,7 @@
 
 #if !defined(LAB_SIMULATOR) && (defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO))
 #define LIVE_MIC
-void compose_quote(const char *chat, const PgMessage *message, GFont font);
+void compose_quote(const char *chat, uint32_t reply, GFont font);
 #endif
 
 void compose_init(void (*redraw)(void));

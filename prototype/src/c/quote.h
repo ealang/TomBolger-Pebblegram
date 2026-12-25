@@ -2,6 +2,8 @@
 #include "pg_model.h"
 
 typedef void (*QuoteDone)(bool submit, const char *error);
-void quote_open(const char *chat, const PgMessage *message, GFont font, QuoteDone done);
+// Add recording and review to the open message reader.
+void quote_open(GFont font, QuoteDone done);
+bool quote_active(void);
 void quote_layout(void);
-void quote_close(void);
+void quote_detach(void);

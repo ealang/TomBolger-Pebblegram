@@ -49,6 +49,8 @@ bool long_text_window_set_font(GFont font) {
   return long_text_layer_set_font(s_reader, font);
 }
 
+LongTextLayer *long_text_window_get_layer(void) { return s_reader; }
+
 void long_text_window_close(void) {
   if (s_window) window_stack_remove(s_window, false);
 }
