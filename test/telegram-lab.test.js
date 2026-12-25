@@ -67,7 +67,10 @@ test('Lab reads through typed input peers, pages locally then fetches missing hi
   assert.equal(newer.rows.at(-1).MessageId,174);
   await open('');
   client.rows.push({id:213,message:'a'.repeat(457)+'🌎 tail', date:2300});
+  const calls = client.calls.length;
+  client.listener()({className:'UpdateNewChannelMessage',message:{...client.rows.at(-1),peerId:client.peer}});
   const reopened = await open(chat);
+  assert.equal(client.calls.length,calls);
   assert.equal(reopened.rows.at(-1).MessageId,213);
   assert.equal(model.text(chat,213,457).text,'🌎 tail');
   assert.equal(client.calls.at(-1)[0],'messages');
@@ -86,9 +89,9 @@ test('updates are coalesced, edits replace text, reconnect rebinds, old requests
   assert.equal(Telegram.affected({state:1}),'*');
   client.rows.at(-1).message='Updated';
   for (let i=0;i<12;i++) client.listener()({className:'UpdateEditChannelMessage',
-    message:{peerId:client.peer}});
-  await new Promise(r => setTimeout(r,460));
-  assert.equal(client.calls.length,4);
+    message:{...client.rows.at(-1),peerId:client.peer}});
+  await flush();
+  assert.equal(client.calls.length,2);
   assert.equal(model.window(chat).rows.at(-1).Text,'Updated');
   const old = client;
   client = makeClient();
@@ -98,7 +101,7 @@ test('updates are coalesced, edits replace text, reconnect rebinds, old requests
   assert.equal(typeof client.listener(),'function');
   let release;
   client.getMessages = () => new Promise(r => { release = r; });
-  feed.request({Command:'sync_view',ChatId:chat,MessageId:0});
+  feed.request({Command:'sync_view',ChatId:chat,MessageId:114});
   await settle();
   feed.request({Command:'sync_view',ChatId:'',MessageId:0});
   release([]);
@@ -197,7 +200,8 @@ test('mark only the displayed live tail as read, never a preview or pinned histo
   assert.equal(reads.length,0);
   await feed.read(chat,210);
   await settle();
-  assert.equal(client.calls.at(-1)[0],'dialogs');
+  assert.equal(client.calls.length,2);
+  assert.equal(model.list().rows[0].UnreadCount,0);
   feed.request({Command:'sync_view',ChatId:chat,MessageId:198});
   await settle();
   feed.read(chat,198);
@@ -268,4 +272,190 @@ test('phone thumbnails fit the watch inbox and use the correct PBI formats', () 
       assert.equal(bytes.length,bytes[0]*h + (mono ? 12 : 28));
     }
   }
+});
+
+const flush = () => new Promise(r => setTimeout(r,110));
+
+async function live(t) {
+  const client = makeClient(), model = Model.create(), published = [];
+  const feed = Telegram.create(() => client,model,p => published.push(p),assert.fail);
+  t.after(() => feed.close());
+  let serial = 0;
+  async function open(id, through=0, start=false) {
+    feed.request({ChatId:id,Command:start || !serial ? 'sync_start':'sync_view',
+      SyncView:++serial,MessageId:through});
+    await settle();
+    return model.window(id,through);
+  }
+  await open('');
+  await open(chat);
+  function incoming(id, props={}) {
+    const m = {id, message:'Body '+id, date:1000+id, peerId:client.peer, ...props};
+    client.listener()({className:'UpdateNewChannelMessage',message:m});
+    return m;
+  }
+  return {client,model,feed,open,incoming,published};
+}
+
+test('warm opens and pushed bursts need no RPC, even with no overlap; duplicates do not inflate unread', async t => {
+  const {client,model,open,incoming} = await live(t);
+  await open('');
+  for (let id=211; id<=230; ++id) incoming(id);
+  incoming(230);
+  const page = await open(chat);
+  assert.equal(page.rows.length,9);
+  assert.equal(page.rows.at(-1).MessageId,230);
+  assert.equal(model.list().rows[0].UnreadCount,22);
+  assert.equal(model.list().rows[0].Text,'Body 230');
+  assert.equal(client.calls.length,2);
+  await open('');
+  assert.equal((await open(chat)).rows.at(-1).MessageId,230);
+  assert.equal(client.calls.length,2);
+});
+
+test('pinning older text survives a burst and receives edits, returning to live uses the tail', async t => {
+  const {client,model,open,incoming} = await live(t);
+  const before = await open(chat,210);
+  for (let i=211;i<=230;i++) incoming(i);
+  client.listener()({className:'UpdateEditChannelMessage',message:{
+    id:207,peerId:client.peer,date:960,message:'Edited while pinned',editDate:1200}});
+  await flush();
+  const pinned = model.window(chat,210);
+  assert.deepEqual(pinned.rows.map(r=>r.MessageId),before.rows.map(r=>r.MessageId));
+  assert.equal(pinned.rows.at(-2).Text,'Edited while pinned');
+  assert.ok(pinned.newer);
+  assert.equal(model.list().rows[0].Text,'Body 230');
+  assert.equal((await open(chat)).rows.at(-1).MessageId,230);
+  assert.equal(client.calls.length,2);
+});
+
+test('raw short private messages, full group sender data, and read receipts apply locally', async t => {
+  const {client,model,incoming} = await live(t);
+  const u = client.peer.channelId;
+  client.listener()({className:'UpdateShortMessage',userId:u,id:5,date:1100,message:'private'});
+  const direct = 'u:'+u;
+  client.listener()({className:'UpdateNewChannelMessage',_entities:new Map([['45',{firstName:'Lee'}]]),
+    message:{id:211,peerId:client.peer,fromId:{userId:45},date:1101,message:'group'}});
+  await flush();
+  assert.equal(model.list().rows[0].Text,'Lee: group');
+  assert.equal(model.window(chat).rows.at(-1).Sender,'Lee');
+  assert.equal(model.list().rows.find(r=>r.ChatId===direct).Text,'private');
+  client.listener()({className:'UpdateReadHistoryInbox',peer:{userId:u},maxId:5,stillUnreadCount:0});
+  incoming(213,{out:true});
+  client.listener()({className:'UpdateReadChannelOutbox',channelId:u,maxId:213});
+  await flush();
+  assert.equal(model.list().rows.find(r=>r.ChatId===direct).UnreadCount,0);
+  assert.equal(model.window(chat).rows.at(-1).SyncFlags & 48,48);
+  assert.equal(client.calls.length,2);
+});
+
+test('a delayed snapshot cannot overwrite arrivals or edits received while it was loading', async t => {
+  const {client,model,feed,incoming} = await live(t);
+  let release;
+  client.getMessages = () => new Promise(resolve => { release=resolve; });
+  feed.request({Command:'sync_start',ChatId:chat,MessageId:0,SyncView:4});
+  await settle();
+  incoming(211);
+  client.listener()({className:'UpdateEditChannelMessage',
+    message:{id:210,peerId:client.peer,date:969,message:'latest edit',editDate:1200}});
+  release(client.rows.slice(-12));
+  await settle();
+  assert.deepEqual(model.window(chat).rows.slice(-2).map(r=>r.Text),['latest edit','Body 211']);
+});
+
+test('unknown peers refresh just the list, channel deletes refetch affected tails, gaps and reconnect recover', async t => {
+  const {client,model,open} = await live(t);
+  client.listener()({className:'UpdateNewMessage',message:{peerId:{userId:77},id:42,date:1234,message:'new'}});
+  await flush();
+  assert.deepEqual(client.calls.map(c=>c[0]),['dialogs','messages','dialogs']);
+  client.rows.pop();
+  client.listener()({className:'UpdateDeleteChannelMessages',channelId:client.peer.channelId,messages:[210]});
+  await flush();
+  assert.equal(model.window(chat).rows.at(-1).MessageId,207);
+  assert.equal(client.calls.length,5);
+  for (const id of [210,213]) {
+    const m = {id,peerId:client.peer,message:'arrival '+id, date:id+1000};
+    client.rows.push(m);
+    client.listener()({className:'UpdateNewChannelMessage',message:m,pts:id,ptsCount:1});
+  }
+  await flush();
+  assert.equal(client.calls.length,7);
+  assert.equal(model.window(chat).rows.at(-1).MessageId,213);
+  client.rows.push({id:216,message:'missed',date:1234});
+  client.listener()({state:1});
+  await flush();
+  assert.equal(client.calls.length,9);
+  assert.equal(model.window(chat).rows.at(-1).MessageId,216);
+  await open('',0,true);
+  await open(chat);
+  assert.equal(client.calls.length,11);
+});
+
+test('send result and echo are idempotent, no refresh or duplicate unread', async t => {
+  const {client,feed,model,incoming} = await live(t);
+  client.sendMessage = async () => incoming(211,{out:true});
+  await feed.send(chat,'Body 211',0);
+  await settle();
+  assert.equal(model.window(chat).rows.filter(r=>r.MessageId===211).length,1);
+  assert.equal(model.list().rows[0].UnreadCount,2);
+  assert.equal(client.calls.length,2);
+});
+
+test('an inactive cached conversation receives edits, but an invalidation waits for reopen', async t => {
+  const {client,model,open} = await live(t);
+  await open('');
+  client.listener()({className:'UpdateEditChannelMessage',message:{
+    id:207,peerId:client.peer,date:968,message:'corrected',editDate:2000}});
+  const rows = (await open(chat)).rows;
+  assert.equal(rows.at(-2).Text,'corrected');
+  assert.equal(model.list().rows[0].Text,'Mia: Body 69');
+  assert.equal(client.calls.length,2);
+  await open('');
+  client.listener()({className:'UpdateDeleteChannelMessages',channelId:client.peer.channelId,messages:[207]});
+  client.rows.splice(-2,1);
+  await flush();
+  assert.equal(client.calls.length,3);
+  assert.equal(client.calls.at(-1)[0],'dialogs');
+  assert.equal((await open(chat)).rows.at(-2).MessageId,204);
+  assert.equal(client.calls.length,4);
+});
+
+test('an arrival during markAsRead stays unread and a short step forward uses the cache', async t => {
+  const {client,model,feed,open,incoming} = await live(t);
+  let ack;
+  client.markAsRead = () => new Promise(resolve=>{ack=resolve;});
+  const read = feed.read(chat,210);
+  await open(chat,210);
+  incoming(211);
+  ack();
+  await read;
+  assert.equal(model.list().rows[0].UnreadCount,1);
+  feed.request({ChatId:chat,Command:'sync_view',SyncView:10,MessageId:210,Index:1});
+  await settle();
+  assert.equal(model.window(chat).rows.at(-1).MessageId,211);
+  assert.equal(client.calls.length,2);
+});
+
+test('cached tails survive switching peers; client replacement discards them', async () => {
+  let client = makeClient();
+  const model = Model.create(), user = 'u:'+client.peer.channelId;
+  const feed = Telegram.create(()=>client,model,()=>{},assert.fail);
+  client.getMessages = async (peer,opts) => {
+    client.calls.push(['messages',opts]);
+    return [{id:3,message:peer.userId?'private':'group',date:2022}];
+  };
+  for (const id of [chat,user,chat,user]) {
+    feed.request({ChatId:id,Command:'sync_view',MessageId:0});
+    await settle();
+    assert.equal(model.window(id).rows[0].Text,id===user?'private':'group');
+  }
+  assert.equal(client.calls.length,3);
+  const old = client;
+  client = makeClient();
+  feed.request({ChatId:chat,Command:'sync_view',MessageId:0});
+  await settle();
+  assert.equal(old.listener(),undefined);
+  assert.equal(client.calls.length,2);
+  assert.equal(model.window(chat).rows.at(-1).MessageId,210);
+  feed.close();
 });

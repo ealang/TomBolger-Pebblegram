@@ -16,21 +16,28 @@ resending if the header says **Send unconfirmed**.
 
 ## When Pebblegram requests data
 
-- At launch after login, back to the list and manual refresh (hold Select
-  on a conversation), fetch up to 20 main-folder dialogs from Telegram.
-- Opening a conversation always fetches the newest 12 messages via the
-  dialog's input peer. The watch displays up to nine; cached bubbles never
-  suppress the request. Returning to live also refreshes the latest slice.
-- Scroll positions within a page stay on the watch. At history boundaries
-  the watch requests an overlapping window, usually moving four messages.
-  The phone serves it locally when possible; otherwise it requests up to
-  12 older or newer messages. The active slice retains at most nine extra
-  rows of overlap when moving forward.
-- Telegram notifications for new messages, edits, deletions and read-state
-  changes are coalesced for 400 ms. Refresh the dialog list and the affected
-  open thread (including its history bound if pinned). Unscoped changes and
-  reconnection also check the active window. Typing and presence do nothing.
-  There is no periodic Telegram history poll.
+- Start with up to 20 main-folder dialogs. Back to the list uses the
+  in-memory phone cache. Hold Select on a list row to force a new snapshot.
+- Opening a chat for the first time fetches its latest 12 messages. The phone
+  keeps one live tail per opened dialog until eviction, invalidation or exit.
+  Reopening uses that tail; the watch receives a nine-message window.
+- Apply new messages (including short-form updates), edits and inbox/outbox
+  receipts directly to the dialog and any cached rows. The send result
+  and a later echo refer to the same message ID. A successful read changes
+  the badge locally. Typing and presence are ignored. The phone batches
+  updates for 80 ms, then sends only changes to the watch.
+- Older history is a separate slice for the active view. A burst cannot
+  evict a pinned window. At a page boundary the watch moves by up to four
+  messages; missing history costs one request for up to 12 rows. Returning
+  to live uses the cached tail when available.
+- Unknown peers or a change to folder/pin state require a list refresh.
+  Deletions, incomplete events and suspected update-counter gaps invalidate
+  affected tails. Refetch an affected active page; other invalidated tails
+  are fetched on demand. Reconnects, client replacement, unscoped gaps,
+  queue overflow and manual refresh invalidate all tails. Updates received
+  during an RPC are applied after the snapshot. This is not Telegram's full
+  difference protocol: a silently lost final event may still require manual
+  refresh. There is no periodic history poll.
 - A long message starts with its watch prefix. On opening it, the watch
   requests the remaining bytes from the phone's loaded message in chunks
   of up to 1 KiB. This triggers no extra Telegram download.
@@ -38,7 +45,6 @@ resending if the header says **Send unconfirmed**.
   five-second watchdog may also request a restart. A retry of the same pending
   read uses the newest view number rather than discarding a slow reply.
   A failed Telegram read shows an error; retry by reopening or refreshing.
-
 - After the watch displays a fresh live tail for 450 ms, it sends the
   last visible ID. The phone marks an unread chat through that ID, not
   through messages that might have arrived since. Previews and history
@@ -68,7 +74,7 @@ to check long reads and UTF-8 boundaries. The simulator resets on restart.
 ## Recent conversations
 
 On reopen the watch immediately draws up to three cached bubbles, then
-requests the latest window as usual. Only completed windows without newer
+requests the current window from the phone. Only completed windows without newer
 messages replace a preview. Paged history and partial batches do not. This
 is a display cache, not part of the phone's acknowledged sync state. It
 keeps three peers by last visit in RAM, not message

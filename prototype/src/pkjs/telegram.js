@@ -37,7 +37,7 @@ function dialog(d, order) {
   var sender = group && !m.out && name(m.sender);
   var read = Number(raw.readOutboxMaxId) || 0;
   return {
-    id: id, peer: d.inputEntity, readMax: read,
+    id: id, peer: d.inputEntity, readMax: read, inboxMax:Number(raw.readInboxMaxId) || 0,
     avatar: entity.photo && entity.photo.photoId ? 'a:' + entity.photo.photoId : '',
     entity: entity,
     title: d.title || d.name || name(entity) || 'Telegram',
@@ -68,8 +68,9 @@ function affected(update) {
   if (!update) return null;
   if (update.state === 1 && !update.className) return '*';
   var type = update.className || '';
-  if (/^Update(Dialog|Pinned|Folder|Draft|Notify)/.test(type)) return '';
-  if (!/^Update(NewMessage|NewChannelMessage|ShortMessage|ShortChatMessage|EditMessage|EditChannelMessage|DeleteMessages|DeleteChannelMessages|ReadHistory|ReadChannel|ChannelTooLong|sTooLong)/.test(type)) return null;
+  if (/^Update(Dialog|Pinned|Folder|Notify|UserName|UserPhoto|ChatTitle)/.test(type) || type === 'UpdateChannel') return '';
+  if (type === 'UpdatesTooLong' || type === 'UpdatePtsChanged') return '*';
+  if (!/^Update(NewMessage|NewChannelMessage|ShortMessage|ShortChatMessage|EditMessage|EditChannelMessage|DeleteMessages|DeleteChannelMessages|ReadHistory|ReadChannel|ChannelTooLong|ChannelAvailableMessages)/.test(type)) return null;
   return peerId(update.message && update.message.peerId) || peerId(update.peer) ||
     peerId(update) || '*';
 }
@@ -84,42 +85,59 @@ function rpc(promise) {
 }
 
 function create(getClient, model, publish, failure) {
-  var client, peers = Object.create(null), page = null;
-  var view = null, pending = false, listDirty = false, threadDirty = false;
-  var running = false, timer = null, disposed = false, unsent = false;
+  var client, peers = Object.create(null), tails = Object.create(null);
+  // Each opened dialog has one bounded live tail. Only the displayed thread
+  // needs a separate history page. The watch model is a projection, not a
+  // second source of truth.
+  var page = null, view = null, events = [], pts = Object.create(null);
+  var pending = false, listDirty = true, running = false, timer, disposed = false;
+  var pageDirty = false, readingView = null;
+
+  function invalidate(id) {
+    listDirty = true;
+    if (id === '*') {
+      tails = Object.create(null);
+      pts = Object.create(null);
+      if (page) pageDirty = true;
+    } else if (id) invalidateTail(id);
+  }
 
   function onUpdate(update) {
+    if (disposed || !update) return;
+    if (!update.className && (update.state === -1 || update.state === 0)) {
+      // Don't start a network request while disconnected. The next
+      // navigation or reconnect must revalidate even if the client is reused.
+      invalidate('*');
+      return;
+    }
     var id = affected(update);
-    if (id === null || disposed) return;
-    listDirty = true;
-    if (view && view.ChatId && (id === '*' || id === view.ChatId)) threadDirty = true;
-    // Bound the wait even during a continuous burst of updates.
-    if (!timer) timer = setTimeout(function() { timer = null; run(); }, 400);
+    // Account and individual channels have independent update counters.
+    // Message IDs are NOT counters: skipped message IDs are normal.
+    var scope = id && id.slice(0,2) === 'c:' ? id :
+      update.channelId != null ? 'c:' + update.channelId : 'account';
+    if (update.pts > 0 && update.ptsCount > 0 && (scope === 'account' || peers[scope])) {
+      var prev = pts[scope];
+      if (prev && update.pts <= prev) return;
+      if (prev && update.pts > prev + update.ptsCount) {
+        events.push({id:scope === 'account' ? '*' : scope});
+      }
+      pts[scope] = update.pts;
+    }
+    if (id !== null) events.push({id:id, update:update});
+    if (!events.length) return;
+    // Never retain an unbounded backlog behind a slow snapshot.
+    if (events.length > 128) events = [{id:'*'}];
+    if (!timer) timer = setTimeout(function() { timer = null; run(); }, 80);
   }
 
   function bind(next) {
     if (next === client) return;
-    if (client) client.removeEventHandler(onUpdate);
+    if (client) {
+      client.removeEventHandler(onUpdate);
+      invalidate('*');
+    }
     client = next;
     if (client) client.addEventHandler(onUpdate);
-  }
-
-  function updateList(dialogs, active) {
-    var next = Object.create(null);
-    dialogs.forEach(function(d, i) {
-      var chat = dialog(d, i);
-      if (!chat) return;
-      next[chat.id] = chat;
-      model.putChat(chat);
-    });
-    Object.keys(peers).forEach(function(id) {
-      if (next[id]) return;
-      // An open conversation may have moved below the list cutoff.
-      if (id === active) next[id] = peers[id];
-      else model.removeChat(id);
-    });
-    peers = next;
-    if (page && peers[page.id]) store(page);
   }
 
   function store(p) {
@@ -128,25 +146,166 @@ function create(getClient, model, publish, failure) {
     model.replaceHistory(p.id, p.rows, p.older, p.newer);
   }
 
-  function load(p, force) {
+  function forPages(id, fn) {
+    if (tails[id]) fn(tails[id]);
+    if (page && page.id === id && page !== tails[id]) fn(page);
+  }
+
+  function receipts(chat, maxId) {
+    chat.readMax = Math.max(chat.readMax, maxId);
+    chat.read = chat.outgoing && chat.lastId <= chat.readMax;
+    forPages(chat.id, function(p) {
+      p.rows.forEach(function(row) {
+        if (row.outgoing) row.read = row.id <= chat.readMax;
+      });
+    });
+  }
+
+  function updateList(dialogs, active) {
+    var next = Object.create(null);
+    dialogs.forEach(function(d, i) {
+      var chat = dialog(d, i);
+      if (!chat) return;
+      var old = peers[chat.id];
+      // A list refresh can reveal missed changes, even for an inactive chat.
+      if (old && (old.lastId !== chat.lastId || old.preview !== chat.preview)) invalidateTail(chat.id);
+      next[chat.id] = chat;
+      receipts(chat, chat.readMax);
+      model.putChat(chat);
+    });
+    Object.keys(peers).forEach(function(id) {
+      if (next[id]) return;
+      if (id === active) next[id] = peers[id];
+      else {
+        delete tails[id];
+        delete pts[id];
+        model.removeChat(id);
+        if (page && page.id === id) page = null;
+      }
+    });
+    peers = next;
+    if (page) store(page);
+  }
+
+  function invalidateTail(id) {
+    delete tails[id];
+    if (page && page.id === id) pageDirty = true;
+  }
+
+  function incoming(chat, update, edit) {
+    var short = /^UpdateShort/.test(update.className);
+    var m = short ? update : update.message;
+    if (!m || !(m.id > 0) || !m.date || (m.message == null && !m.media && !m.action) ||
+        m.action || m.className === 'MessageEmpty') return false;
+    var row = message(m, chat);
+    // Raw updates don't always have the sender getter initialized.
+    if (!row.sender && update._entities && m.fromId) {
+      var user = short ? m.fromId : m.fromId.userId;
+      if (user) row.sender = name(update._entities.get(String(user)));
+    }
+    var fresh = row.id > chat.lastId;
+    if (edit && fresh) return false; // an edit arrived without its original
+    if (fresh && !row.outgoing && row.id > chat.inboxMax) chat.unread++;
+    var tail = tails[chat.id];
+    if (tail && !fresh && !edit && row.id < chat.lastId &&
+        (!tail.older || (tail.rows.length && row.id >= tail.rows[0].id)) &&
+        !tail.rows.some(function(r) { return r.id === row.id; })) {
+      // A late send result can arrive after the reply. Don't drop an
+      // unseen row or guess its unread status inside a supposedly complete tail.
+      return false;
+    }
+    if (fresh || (edit && row.id === chat.lastId)) {
+      chat.preview = (chat.group && !row.outgoing && row.sender ? row.sender + ': ' : '') + row.text;
+      chat.lastId = row.id;
+      chat.time = row.time;
+      chat.outgoing = row.outgoing;
+      chat.read = row.read;
+    }
+    // Pin the current slice before trimming the tail, even during a burst.
+    if (fresh && tail && page === tail && view.ChatId === chat.id && view.MessageId)
+      page = Object.assign({}, tail, {rows:tail.rows.slice()});
+    forPages(chat.id, function(p) {
+      var i = p.rows.findIndex(function(r) { return r.id === row.id; });
+      if (i >= 0) {
+        if (edit) {
+          if (!row.sender) row.sender = p.rows[i].sender;
+          p.rows[i] = row;
+        }
+      } else if (fresh && p === tail) {
+        p.rows.push(row);
+        if (p.rows.length > PAGE) {
+          p.rows.shift();
+          p.older = true;
+        }
+      } else if (fresh) p.newer = true;
+    });
+    return true;
+  }
+
+  function apply(event) {
+    var id = event.id, u = event.update, chat = peers[id];
+    if (!u || !chat) return invalidate(id);
+    var type = u.className;
+    if (/^Update(New(Channel)?Message|Short(Chat)?Message|Edit(Channel)?Message)$/.test(type)) {
+      if (!incoming(chat, u, /^UpdateEdit/.test(type))) return invalidate(id);
+    } else if (/^UpdateRead(History|Channel)Outbox$/.test(type) && u.maxId > 0) {
+      receipts(chat, u.maxId);
+    } else if (/^UpdateRead(History|Channel)Inbox$/.test(type) && u.maxId > 0) {
+      if (u.maxId < chat.inboxMax) return;
+      chat.inboxMax = u.maxId;
+      if (u.maxId >= chat.lastId) chat.unread = 0;
+      else if (Number.isInteger(u.stillUnreadCount)) chat.unread = u.stillUnreadCount;
+      else if (tails[id] && tails[id].rows.some(function(r) { return r.id === u.maxId; })) {
+        chat.unread = tails[id].rows.filter(function(r) { return !r.outgoing && r.id > u.maxId; }).length;
+      }
+      else return invalidate(''); // ambiguous partial read: need the badge only
+      chat.unreadMark = false;
+    } else return invalidate(id);
+    model.putChat(chat);
+  }
+
+  function drain() {
+    if (!events.length) return;
+    var batch = events;
+    events = [];
+    batch.forEach(apply);
+    if (page && !pageDirty) store(page);
+  }
+
+  function load(p) {
     var id = p.ChatId, chat = peers[id], bound = p.MessageId || 0;
     if (!chat) throw new Error('Chat unavailable');
+    if (!bound && tails[id]) {
+      store(tails[id]);
+      pageDirty = false;
+      return;
+    }
     var current = page && page.id === id ? page : null;
     var forward = p.Index === 1;
     var rows = current ? current.rows : [];
     var before = rows.filter(function(m) { return m.id <= bound; });
     var after = rows.length - before.length;
-    if (!force && current && bound) {
+    if (!pageDirty && current && bound) {
       if (forward && (after >= 4 || !current.newer)) return;
       if (!forward && (before.length >= WINDOW || !current.older)) return;
     }
-    var options = {limit: PAGE};
+    // A few messages arrived while pinned. A forward step can return
+    // to the live tail directly if it still covers the complete window.
+    var tail = tails[id];
+    if (forward && tail && tail !== current) {
+      var index = tail.rows.findIndex(function(r) { return r.id === bound; });
+      var end = Math.min(tail.rows.length, index + 5);
+      if (index >= 0 && (end >= WINDOW || !tail.older)) {
+        store(tail);
+        pageDirty = false;
+        return;
+      }
+    }
+    var options = {limit:PAGE};
     if (forward && current) {
       options.minId = bound;
       options.reverse = true;
-    } else if (bound) {
-      options.offsetId = bound + 1;
-    }
+    } else if (bound) options.offsetId = bound + 1;
     return rpc(client.getMessages(chat.peer, options)).then(function(result) {
       if (disposed || view !== p) return;
       var batch = result.filter(function(m) { return m && m.id > 0; })
@@ -154,63 +313,77 @@ function create(getClient, model, publish, failure) {
         .sort(function(a, b) { return a.id - b.id; });
       var more = result.length === PAGE && (!!bound || result.total == null || result.total > PAGE);
       if (forward && current) {
-        // Keep the overlap for a four-message step, without assuming consecutive IDs.
         store({id:id, rows:before.slice(-WINDOW).concat(batch),
           older:current.older || before.length > WINDOW, newer:more});
       } else {
-        store({id:id, rows:batch, older:more, newer:!!bound && chat.lastId > bound});
+        var slice = {id:id, rows:batch, older:more, newer:!!bound && chat.lastId > bound};
+        if (!bound) tails[id] = slice;
+        store(slice);
       }
+      pageDirty = false;
     });
   }
 
   function run() {
     if (disposed || running || !view) return;
-    var p = view, navigation = unsent;
-    var list = listDirty, thread = threadDirty;
-    if (!pending && !list && !thread) return;
-    pending = listDirty = threadDirty = false;
+    if (timer) clearTimeout(timer);
+    timer = null;
+    var p = view, navigation = pending;
+    drain();
+    if (!navigation && !listDirty && !pageDirty) {
+      publish(null);
+      return;
+    }
+    pending = false;
     running = true;
+    readingView = navigation ? p : null;
     Promise.resolve().then(getClient).then(function(next) {
       if (disposed) return;
       bind(next);
-      if (list || (p.ChatId && !peers[p.ChatId])) {
+      if (listDirty || (p.ChatId && !peers[p.ChatId])) {
         return rpc(next.getDialogs({limit:20, folder:0})).then(function(dialogs) {
-          if (!disposed) updateList(dialogs, view.ChatId);
+          if (disposed) return;
+          listDirty = false;
+          updateList(dialogs, view.ChatId);
         });
       }
     }).then(function() {
-      if (disposed || p !== view || !p.ChatId || !(navigation || thread)) return;
-      return load(p, thread || p.Command === 'sync_start');
+      if (disposed || p !== view) return;
+      if (!p.ChatId) {
+        if (page && peers[page.id]) model.replaceHistory(page.id, [], false, false);
+        page = null;
+        pageDirty = false;
+      } else if (navigation || pageDirty) return load(p);
     }).then(function() {
       if (disposed || p !== view) return;
       if (p.Index === 1) {
         p.MessageId = model.advance(p.ChatId, p.MessageId);
         p.Index = 0;
       }
+      // Replay events *after* the snapshot, so a slow RPC cannot undo a
+      // simultaneous edit or arrival. Duplicates match by message ID.
+      drain();
       publish(navigation ? p : null);
-      unsent = false;
+      if (listDirty || pageDirty) pending = true;
     }).catch(function() {
       if (!disposed && p === view) failure(p);
     }).then(function() {
       running = false;
-      if (!disposed && (pending || !timer)) run();
+      readingView = null;
+      if (!disposed && (pending || events.length)) run();
     });
   }
 
   function request(p) {
-    // If the watch retries while the same read is pending, let the reply
-    // finish and address it to the new view rather than restarting forever.
-    if (running && unsent && p.Command === 'sync_start' && p.ChatId === view.ChatId &&
+    if (readingView === view && view && p.Command === 'sync_start' && p.ChatId === view.ChatId &&
         p.MessageId === view.MessageId && (p.Index || 0) === (view.Index || 0)) {
       view.SyncView = p.SyncView;
       view.Command = 'sync_start';
       return;
     }
-    var open = p.ChatId && (!view || view.ChatId !== p.ChatId);
-    if (!p.ChatId || p.Command === 'sync_start') listDirty = true;
-    if (open || p.Command === 'sync_start') threadDirty = !!p.ChatId;
+    if (p.Command === 'sync_start') invalidate('*');
     view = p;
-    pending = unsent = true;
+    pending = true;
     run();
   }
 
@@ -224,10 +397,10 @@ function create(getClient, model, publish, failure) {
       var options = {message:text, parseMode:false};
       if (reply) options.replyTo = reply;
       return next.sendMessage(peer, options);
-    })).then(function() {
+    })).then(function(sent) {
       if (disposed) return;
-      listDirty = true;
-      if (view && view.ChatId === id) threadDirty = true;
+      // GramJS may return the outgoing message without pushing an echo.
+      events.push({id:id, update:sent && sent.out ? {className:'UpdateNewMessage', message:sent} : null});
       run();
     });
   }
@@ -241,7 +414,7 @@ function create(getClient, model, publish, failure) {
         !page.rows.some(function(row) { return row.id === last; })) return;
     return rpc(client.markAsRead(chat.peer, last)).then(function() {
       if (disposed) return;
-      listDirty = true;
+      events.push({id:id, update:{className:'UpdateReadHistoryInbox', maxId:last}});
       run();
     }, function() {}); // Keep the real unread count on error.
   }
