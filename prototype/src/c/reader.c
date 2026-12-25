@@ -59,14 +59,15 @@ bool reader_receive(DictionaryIterator *in) {
       offset->value->uint32 != s_used) return true;
   app_timer_cancel(s_timer);
   s_timer = NULL;
+  const char *body = (const char *)chunk->value;
   if (total->value->uint32 != s_total || chunk->type != TUPLE_CSTRING ||
       chunk->length < 2 || chunk->length > s_total - s_used + 1 ||
-      chunk->value->cstring[chunk->length - 1] ||
-      strlen(chunk->value->cstring) + 1 != chunk->length) {
+      body[chunk->length - 1] ||
+      strlen(body) + 1 != chunk->length) {
     show_error("Message changed. Go back and reopen it.");
     return true;
   }
-  if (!long_text_layer_append(s_reader, chunk->value->cstring)) {
+  if (!long_text_layer_append(s_reader, body)) {
     show_error("Could not display the entire message.");
     return true;
   }

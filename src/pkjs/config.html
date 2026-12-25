@@ -160,6 +160,16 @@
       <div id="passwordHint" class="hint">Only needed if you enabled Telegram two-step verification.</div>
     </div>
 
+    <div id="voice" hidden>
+      <label><input id="photos" type="checkbox" style="width:auto"> Show profile photos (on next launch)</label>
+      <label for="signature">Message signature</label>
+      <input id="signature" type="text" placeholder="Leave empty to disable">
+      <label for="voiceKey">OpenAI API key for live dictation</label>
+      <input id="voiceKey" type="password" autocomplete="off">
+      <div class="hint">Leave blank to keep the saved key. Enter none to remove it.</div>
+      <label for="model">Transcription model</label>
+      <input id="model" type="text" placeholder="gpt-live-transcribe">
+    </div>
     <button id="qrLogin" class="inline" type="button">Log in with QR code</button>
     <div id="qrHint" class="hint">No phone number and no login code. The watch shows a QR code. In Telegram: Settings, Devices, Link Desktop Device, then scan the watch. This also works after Telegram says the code went to another app.</div>
 
@@ -249,6 +259,11 @@
     }
 
     if (query.hasSession === '1') {
+      document.getElementById('voice').hidden = false;
+      document.getElementById('photos').checked = query.photos !== false;
+      document.getElementById('signature').value = query.signature || '';
+      document.getElementById('voiceKey').placeholder = query.hasKey ? 'Saved' : 'Not set';
+      document.getElementById('model').value = query.model || '';
       statusLine.textContent = 'Telegram session saved.';
       credentialsBlock.hidden = false;
       codeBlock.hidden = true;
@@ -315,6 +330,12 @@
         phone: phone.value.trim(),
         resetSession: resetSession
       };
+      if (query.hasSession === '1' && !resetSession) {
+        data.ShowPhotos = document.getElementById('photos').checked;
+        data.Signature = document.getElementById('signature').value;
+        data.OpenAiKey = document.getElementById('voiceKey').value;
+        data.OpenAiModel = document.getElementById('model').value;
+      }
       if (!codeBlock.hidden) {
         data.code = code.value.trim();
       }

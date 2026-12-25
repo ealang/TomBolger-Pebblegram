@@ -1,3 +1,4 @@
+import json
 #
 # This file is the default set of rules to compile a Pebble application.
 #
@@ -46,31 +47,24 @@ def omit_js_source_maps_from_app_bundle(task_gen):
 def build(ctx):
     ctx.load('pebble_sdk')
 
-    build_worker = os.path.exists('worker_src')
+    # Build the sync UI under the existing Pebblegram identity. The separate
+    # Lab manifest remains available for offline testing.
+    saved = ctx.env
     binaries = []
-
-    cached_env = ctx.env
-    for platform in ctx.env.TARGET_PLATFORMS:
+    for platform in saved.TARGET_PLATFORMS:
         ctx.env = ctx.all_envs[platform]
-        ctx.set_group(ctx.env.PLATFORM_NAME)
-        app_elf = '{}/pebble-app.elf'.format(ctx.env.BUILD_DIR)
-        # Only the live dictation targets need the microphone streaming API.
-        exclude = [] if platform in ('emery', 'gabbro') else ['src/c/voice.c', 'src/c/voice_window.c']
-        ctx.pbl_build(source=ctx.path.ant_glob('src/c/**/*.c', excl=exclude), target=app_elf, bin_type='app')
-
-        if build_worker:
-            worker_elf = '{}/pebble-worker.elf'.format(ctx.env.BUILD_DIR)
-            binaries.append({'platform': platform, 'app_elf': app_elf, 'worker_elf': worker_elf})
-            ctx.pbl_build(source=ctx.path.ant_glob('worker_src/c/**/*.c'),
-                          target=worker_elf,
-                          bin_type='worker')
-        else:
-            binaries.append({'platform': platform, 'app_elf': app_elf})
-    ctx.env = cached_env
-
+        ctx.set_group(platform)
+        elf = ctx.env.BUILD_DIR + '/pebble-app.elf'
+        sources = ctx.path.ant_glob('prototype/src/c/*.c')
+        if platform in ('emery', 'gabbro'):
+            sources += ctx.path.ant_glob('src/c/voice*.c')
+        ctx.pbl_build(source=sources, includes=['src/c'], target=elf, bin_type='app')
+        binaries.append({'platform': platform, 'app_elf': elf})
+    ctx.env = saved
     ctx.set_group('bundle')
-    ctx.pbl_bundle(binaries=binaries,
-                   js=ctx.path.ant_glob(['src/pkjs/**/*.js',
-                                         'src/pkjs/**/*.json',
-                                         'src/common/**/*.js']),
-                   js_entry_file='src/pkjs/index.js')
+    login = ctx.bldnode.make_node('js/lab_login.js')
+    login.parent.mkdir()
+    login.write('module.exports = ' + json.dumps(ctx.path.find_resource('src/pkjs/config.html').read()) + ';')
+    js = ctx.path.ant_glob(['prototype/src/pkjs/**/*.js', 'src/pkjs/**/*.js'],
+                           excl=['src/pkjs/index.js', 'prototype/src/pkjs/simulat*.js'])
+    ctx.pbl_bundle(binaries=binaries, js=js + [login], js_entry_file='prototype/src/pkjs/index.js')

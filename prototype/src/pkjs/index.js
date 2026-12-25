@@ -5,10 +5,44 @@ var keys = require('message_keys');
 var telegram = require('./telegram');
 var model = require('./sync/model').create();
 
+var voice = require('../../../src/pkjs/voice_draft');
+var settings = require('../../../src/pkjs/config');
+var radio = require('./radio').create(function(p, ok, fail) { Pebble.sendAppMessage(p, ok, fail); });
+voice.init(radio);
+
+function saved() {
+  try { return JSON.parse(localStorage.getItem('clay-settings')) || {}; }
+  catch (_) { return {}; }
+}
+
+function status(text) { radio({Type:'status', Text:text}); }
+
+function sendMessage(chat, text, reply) {
+  if (!text || !text.trim() || text.length > 4096) return status('Not sent');
+  var account = feed;
+  account.send(chat, settings.signedMessage(text.trim(), saved()), reply).then(function() {
+    if (account === feed) status('Sent');
+  }, function() {
+    if (account === feed) status('Send unconfirmed');
+  });
+}
+
+function thumbnail(token, mono) {
+  var account = feed;
+  var packet = {Type:'image', ImageToken:token};
+  Promise.resolve().then(function() {
+    if (token[0] === 'a' && saved().ShowPhotos === false) return null;
+    return account.image(token);
+  }).then(function(raw) {
+    if (!raw || !raw.length) return;
+    var image = require('../../../src/pkjs/pgjs/image');
+    packet.ImageData = Array.prototype.slice.call(image.thumbnail(raw, token[0] === 'a', mono));
+  }).catch(function() { /* A missing thumbnail leaves initials or the media label. */ })
+    .then(function() { if (account === feed) radio(packet); });
+}
+
 var feed, view, retry, prompt, signingIn;
-var sync = require('./sync/sync').create(model, function(packet, ack, nack) {
-  Pebble.sendAppMessage(packet, ack, nack);
-}, function() {
+var sync = require('./sync/sync').create(model, radio, function() {
   clearTimeout(retry);
   retry = setTimeout(function() {
     if (feed) navigate(Object.assign({}, view, {Command:'sync_start'}));
@@ -27,9 +61,9 @@ function loginNotice(text, matrix) {
 
 function stageNotice() {
   var stage = auth.authState().authStage;
-  if (stage === 'password') return 'Enter your two-step password in Lab settings.';
-  if (stage === 'code') return 'Enter your Telegram code in Lab settings.';
-  return 'Open Pebblegram Lab settings on your phone to sign in.';
+  if (stage === 'password') return 'Enter your two-step password in Pebblegram settings.';
+  if (stage === 'code') return 'Enter your Telegram code in Pebblegram settings.';
+  return 'Open Pebblegram settings on your phone to sign in.';
 }
 
 function navigate(p) {
@@ -62,8 +96,8 @@ function signIn() {
     var state = auth.authState();
     var message = String(err && err.message || '');
     if (state.hasSession) loginNotice('Could not connect. Select to retry.');
-    else if (err && err.countdown) loginNotice('Please wait before retrying login, or use QR in Lab settings.');
-    else if (/invalid|rejected|wrong|bad login/i.test(message)) loginNotice('Sign-in rejected. Check Lab settings.');
+    else if (err && err.countdown) loginNotice('Please wait before retrying login, or use QR in Pebblegram settings.');
+    else if (/invalid|rejected|wrong|bad login/i.test(message)) loginNotice('Sign-in rejected. Check Pebblegram settings.');
     else loginNotice(stageNotice());
   });
 }
@@ -83,6 +117,13 @@ Pebble.addEventListener('showConfiguration', function() {
   // Use the local settings HTML and inject only the fields it needs to display.
   var fields = {apiId:s.apiId, hasApiHash:s.hasApiHash ? '1' : '0',
     phone:s.phone, hasSession:s.hasSession ? '1' : '0', authStage:s.authStage};
+  if (s.hasSession) {
+    var signature = saved().Signature;
+    fields.signature = typeof signature === 'string' ? signature : '[voice dictated]';
+    fields.hasKey = voice.enabled();
+    fields.photos = saved().ShowPhotos !== false;
+    fields.model = localStorage.getItem('pebblegram.voice.openaiModel') || '';
+  }
   var html = login.replace('var query = params();', function() {
     return 'var query = ' + JSON.stringify(fields).replace(/</g, '\\u003c') + ';';
   });
@@ -105,7 +146,17 @@ Pebble.addEventListener('webviewclosed', function(e) {
     loginNotice(stageNotice());
     return;
   }
-  if (auth.authState().hasSession || signingIn) return;
+  if (auth.authState().hasSession) {
+    if (typeof data.Signature === 'string') {
+      var prefs = saved();
+      prefs.Signature = data.Signature;
+      prefs.ShowPhotos = data.ShowPhotos !== false;
+      localStorage.setItem('clay-settings', JSON.stringify(prefs));
+      voice.applySettings(data);
+    }
+    return;
+  }
+  if (signingIn) return;
   if (data.loginMethod === 'qr') auth.reset();
   else if (auth.authState().authStage === 'code' && !data.code) auth.clearCodeRequest();
   auth.saveSettings(data);
@@ -118,6 +169,7 @@ function field(p, name) {
 
 Pebble.addEventListener('appmessage', function(e) {
   var p = e.payload, cmd = field(p, 'Command');
+  if (!cmd) return; // The shared recorder owns LIVE_VOICE_END.
   if (!feed) {
     if (!signingIn && auth.authState().hasSession) signIn();
     else if (prompt) sync.show(prompt);
@@ -125,6 +177,11 @@ Pebble.addEventListener('appmessage', function(e) {
   }
   var request = {Command:cmd, ChatId:field(p,'ChatId') || '', MessageId:field(p,'MessageId') || 0,
     Index:field(p,'Index') || 0, SyncView:field(p,'SyncView') || 0};
-  if (cmd === 'get_text') sync.request(request);
+  var reply = field(p,'ReplyTo') || 0;
+  if (cmd === 'voice_send') voice.deliver(request.ChatId, reply, sendMessage, status);
+  else if (cmd === 'send_message') sendMessage(request.ChatId, field(p,'Text'), reply);
+  else if (cmd === 'read') feed.read(request.ChatId, request.MessageId);
+  else if (cmd === 'image') thumbnail(field(p,'ImageToken'), !!field(p,'SyncFlags'));
+  else if (cmd === 'get_text') sync.request(request);
   else if (cmd === 'sync_start' || cmd === 'sync_view') navigate(request);
 });

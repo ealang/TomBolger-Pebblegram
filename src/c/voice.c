@@ -273,7 +273,7 @@ bool voice_inbox(DictionaryIterator *iter) {
     if (s_state == Recording) voice_window_append(text);
     s_handler(VoiceText, text, s_context);
   } else if (!strcmp(kind, "completed") && (s_state == Finishing || s_state == Cancelling)) {
-    prv_finish(VoiceCompleted, NULL);
+    prv_finish(s_state == Cancelling ? VoiceCancelled : VoiceCompleted, NULL);
   } else if (!strcmp(kind, "cancelled") && s_state == Cancelling) {
     prv_finish(VoiceCancelled, NULL);
   } else if (!strcmp(kind, "error")) {

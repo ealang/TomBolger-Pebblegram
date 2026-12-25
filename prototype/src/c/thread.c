@@ -1,3 +1,6 @@
+#include "compose.h"
+#include "media.h"
+#include "message_keys.auto.h"
 #include "thread.h"
 #include "reader.h"
 #include "recent.h"
@@ -19,6 +22,49 @@ static AppTimer *s_settle;
 static bool s_preview, s_failed;
 static uint32_t s_pending_open;
 static Bubble s_rows[9];
+
+void thread_redraw(void) {
+  if (!s_menu) return;
+  layer_mark_dirty(s_header);
+  layer_mark_dirty(menu_layer_get_layer(s_menu));
+}
+
+#define COMPOSE_H 38
+static bool can_compose(void) {
+#ifdef LAB_SIMULATOR
+  return false;
+#else
+  return !s_newer && (s_count || (!s_changed && !s_failed));
+#endif
+}
+
+#ifndef LAB_SIMULATOR
+static AppTimer *s_read;
+static uint32_t s_seen;
+
+static void mark_read(void *ctx) {
+  s_read = NULL;
+  if (!s_menu || window_stack_get_top_window() != s_window || !s_count || s_preview ||
+      !s_follow || s_newer || !s_model->thread.ready || strcmp(s_model->chat_id, s_chat)) return;
+  uint32_t last = s_rows[s_count - 1].id;
+  if (last <= s_seen) return;
+  DictionaryIterator *out;
+  if (app_message_outbox_begin(&out) != APP_MSG_OK) {
+    s_read = app_timer_register(250, mark_read, NULL);
+    return;
+  }
+  dict_write_cstring(out, MESSAGE_KEY_Command, "read");
+  dict_write_cstring(out, MESSAGE_KEY_ChatId, s_chat);
+  dict_write_uint32(out, MESSAGE_KEY_MessageId, last);
+  if (app_message_outbox_send() == APP_MSG_OK) s_seen = last;
+}
+#endif
+
+static void appeared(Window *window) {
+#ifndef LAB_SIMULATOR
+  if (!s_read) s_read = app_timer_register(450, mark_read, NULL);
+#endif
+}
 
 #define SIDE PBL_IF_ROUND_ELSE(32, 10)
 #define BG PBL_IF_COLOR_ELSE(GColorMayGreen, GColorWhite)
@@ -93,6 +139,7 @@ static void draw_bubble(GContext *ctx, GRect r, bool outgoing, bool tail, bool s
 
 static void make_bubble(Bubble *b, const PgMessage *m, int width) {
   b->id = m->id;
+  strcpy(b->image, m->image);
   b->flags = m->flags;
   time_t timestamp = m->time;
   strftime(b->stamp, sizeof(b->stamp), "%H:%M", localtime(&timestamp));
@@ -108,9 +155,10 @@ static void make_bubble(Bubble *b, const PgMessage *m, int width) {
       fonts_get_system_font(FONT_KEY_GOTHIC_18), GRect(0, 0, inner, 400),
       GTextOverflowModeWordWrap, GTextAlignmentLeft);
   int w = text.w < 57 ? 57 : text.w;
+  if (b->image[0] && w < 72) w = 72;
   if (b->name[0] && w < 84) w = 84;
   b->width = (w < inner ? w : inner) + 14;
-  b->height = text.h + (b->name[0] ? 15 : 0) + 26;
+  b->height = text.h + (b->image[0] ? 50 : 0) + (b->name[0] ? 15 : 0) + 26;
 }
 
 static void header(Layer *layer, GContext *ctx) {
@@ -119,7 +167,8 @@ static void header(Layer *layer, GContext *ctx) {
   graphics_fill_rect(ctx, r, 0, GCornerNone);
   graphics_context_set_text_color(ctx, GColorWhite);
   int pad = PBL_IF_ROUND_ELSE(66, 8);
-  graphics_draw_text(ctx, s_failed ? "Offline" : s_title, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
+  const char *status = compose_status();
+  graphics_draw_text(ctx, status ? status : s_failed ? "Offline" : s_title, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
       GRect(pad, PBL_IF_ROUND_ELSE(10, 3), r.size.w - 2 * pad, 23),
       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
   if (s_newer) {
@@ -132,6 +181,16 @@ static void draw(GContext *ctx, const Layer *cell, MenuIndex *index, void *data)
   GRect r = layer_get_bounds(cell);
   graphics_context_set_fill_color(ctx, BG);
   graphics_fill_rect(ctx, r, 0, GCornerNone);
+  if (index->row == s_count && can_compose()) {
+    bool selected = menu_cell_layer_is_highlighted(cell);
+    GRect bar = GRect(SIDE, 3, r.size.w - 2 * SIDE, COMPOSE_H - 7);
+    graphics_context_set_fill_color(ctx, selected ? TG_SELECT_RING : GColorWhite);
+    graphics_fill_rect(ctx, bar, 14, GCornersAll);
+    graphics_context_set_text_color(ctx, selected ? GColorWhite : GColorBlack);
+    graphics_draw_text(ctx, "Voice message", fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
+        GRect(SIDE, 6, bar.size.w, 24), GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+    return;
+  }
   if (index->row >= s_count) {
     graphics_context_set_text_color(ctx, GColorBlack);
     graphics_draw_text(ctx, s_failed ? "Back to retry" : s_changed ? "Loading..." : "No messages", fonts_get_system_font(FONT_KEY_GOTHIC_18),
@@ -150,6 +209,17 @@ static void draw(GContext *ctx, const Layer *cell, MenuIndex *index, void *data)
     y += 15;
   }
   graphics_context_set_text_color(ctx, GColorBlack);
+  if (b->image[0]) {
+    GBitmap *photo = media_get(b->image);
+    if (photo) {
+      GSize sz = gbitmap_get_bounds(photo).size;
+      graphics_context_set_compositing_mode(ctx, GCompOpSet);
+      graphics_draw_bitmap_in_rect(ctx, photo, GRect(x + (b->width - sz.w) / 2,
+          y + 2 + (48 - sz.h) / 2, sz.w, sz.h));
+      graphics_context_set_compositing_mode(ctx, GCompOpAssign);
+    }
+    y += 50;
+  }
   graphics_draw_text(ctx, b->preview, fonts_get_system_font(FONT_KEY_GOTHIC_18),
       GRect(x + 7, y, b->width - 14, b->height - y - 10),
       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
@@ -162,11 +232,11 @@ static void draw(GContext *ctx, const Layer *cell, MenuIndex *index, void *data)
 }
 
 static uint16_t rows(MenuLayer *menu, uint16_t section, void *data) {
-  return s_count ? s_count : 1;
+  return can_compose() ? s_count + 1 : s_count ? s_count : 1;
 }
 
 static int16_t height(MenuLayer *menu, MenuIndex *index, void *data) {
-  return index->row < s_count ? s_rows[index->row].height + 6 : 100;
+  return index->row < s_count ? s_rows[index->row].height + 6 : can_compose() ? COMPOSE_H : 100;
 }
 
 static void open_by_id(uint32_t id) {
@@ -180,7 +250,15 @@ static void open_by_id(uint32_t id) {
   }
 }
 
+static void quote(MenuLayer *menu, MenuIndex *index, void *data) {
+  if (index->row < s_count) compose_start(s_chat, s_rows[index->row].id);
+}
+
 static void open_message(MenuLayer *menu, MenuIndex *index, void *data) {
+  if (index->row == s_count && can_compose()) {
+    compose_start(s_chat, 0);
+    return;
+  }
   if (index->row >= s_count) return;
   uint32_t id = s_rows[index->row].id;
   if (s_preview) s_pending_open = id;
@@ -229,7 +307,7 @@ static void settled(void *context) {
     s_settle = app_timer_register(100, settled, NULL);
     return;
   }
-  int bottom = row_top(s_count) - viewport_height();
+  int bottom = row_top(s_count) + (can_compose() ? COMPOSE_H : 0) - viewport_height();
   if (top <= 1 && s_older) {
     s_navigate(s_chat, s_rows[s_count / 2].id, false);
   } else if (top >= bottom - 1) {
@@ -272,19 +350,29 @@ static void observe_touch(const TouchEvent *event, void *context) {
 #endif
 
 static void changed(MenuLayer *menu, MenuIndex index, MenuIndex old, void *data) {
-  if (s_reloading || !s_count || index.row >= s_count) return;
+  if (s_reloading || !s_count || index.row > s_count) return;
+  if (index.row == s_count) {
+    cancel_settle();
+    s_pending_open = 0;
+    if (can_compose() && !s_follow) {
+      s_follow = true;
+      s_free_scroll = false;
+      if (!s_preview) s_navigate(s_chat, 0, false);
+    }
+    return;
+  }
   cancel_settle();
   s_free_scroll = false;
   s_pending_open = 0;
   if (s_preview) {
-    s_follow = index.row == s_count - 1;
+    s_follow = !can_compose() && index.row == s_count - 1;
     return;
   }
   uint32_t end = s_rows[s_count - 1].id;
   if (!index.row && s_older) {
     s_follow = false;
     s_navigate(s_chat, s_rows[s_count / 2].id, false);
-  } else if (index.row == s_count - 1) {
+  } else if (index.row == s_count - 1 && !can_compose()) {
     s_follow = !s_newer;
     s_navigate(s_chat, s_newer ? end : 0, s_newer);
   } else if (s_follow) {
@@ -308,10 +396,13 @@ void thread_update(void) {
     return;
   }
   s_failed = false;
+  appeared(s_window);
+  // An arrival while pinned changes whether the compose row exists.
+  if (s_newer != s_model->thread.newer) s_changed = true;
   s_older = s_model->thread.older;
   s_newer = s_model->thread.newer;
   layer_mark_dirty(s_header);
-  // A new-message indicator alone must not recenter the reader's selection.
+  // Do not re-anchor for a sync with no row changes.
   if (!s_changed) return;
   s_changed = false;
   bool was_preview = s_preview;
@@ -331,10 +422,11 @@ void thread_update(void) {
   }
   recent_save(s_chat, &s_model->thread, s_rows);
   // A burst or deletion may have displaced every cached bubble.
-  if (was_preview && (!s_count || s_rows[select].id != anchor)) {
+  if (!s_count || (was_preview && s_rows[select].id != anchor)) {
     s_follow = true;
     s_free_scroll = false;
   }
+  if (s_follow && can_compose()) select = s_count;
   s_reloading = true;
   menu_layer_reload_data(s_menu);
   if (s_free_scroll) {
@@ -369,12 +461,12 @@ static void load(Window *window) {
   s_reloading = true;
   menu_layer_set_callbacks(s_menu, NULL, (MenuLayerCallbacks){
     .get_num_rows = rows, .get_cell_height = height, .draw_row = draw,
-    .select_click = open_message, .selection_changed = changed,
+    .select_click = open_message, .select_long_click = quote, .selection_changed = changed,
   });
   menu_layer_set_click_config_onto_window(s_menu, window);
   layer_add_child(root, menu_layer_get_layer(s_menu));
   if (s_preview) {
-    menu_layer_set_selected_index(s_menu, MenuIndex(0, s_count - 1),
+    menu_layer_set_selected_index(s_menu, MenuIndex(0, can_compose() ? s_count : s_count - 1),
         PBL_IF_ROUND_ELSE(MenuRowAlignCenter, MenuRowAlignBottom), false);
   }
   s_reloading = false;
@@ -385,6 +477,11 @@ static void load(Window *window) {
 
 static void unload(Window *window) {
   cancel_settle();
+#ifndef LAB_SIMULATOR
+  if (s_read) app_timer_cancel(s_read);
+  s_read = NULL;
+  s_seen = 0;
+#endif
 #if defined(PBL_PLATFORM_EMERY) && defined(_PBL_API_EXISTS_touch_service_subscribe)
   touch_service_unsubscribe();
 #endif
@@ -397,7 +494,7 @@ static void unload(Window *window) {
 void thread_open(PgModel *model, PgChat *chat, Navigate navigate) {
   if (!s_window) {
     s_window = window_create();
-    window_set_window_handlers(s_window, (WindowHandlers){.load = load, .unload = unload});
+    window_set_window_handlers(s_window, (WindowHandlers){.load = load, .appear = appeared, .unload = unload});
   }
   s_failed = false;
   s_group = (chat->flags & PG_GROUP) != 0;

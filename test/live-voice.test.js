@@ -44,19 +44,16 @@ function mock(t) {
         {item_id: 'last', transcript: 'Ignore provider rewrites'});
     }
   };
-  const modules = {
-    message_keys: keys,
-    './voice_draft': require('../src/pkjs/voice_draft'),
-    './config': require('../src/pkjs/config'),
-    '@rebble/clay': function() {},
-    './pgjs/backend': {create: () => ({
-      ready: () => new Promise(() => {}),
-      sendMessage(...args) { telegram.push(args); return new Promise(() => {}); }
-    })}
-  };
-  const app = vm.createContext({require: n => modules[n], Pebble, localStorage, setTimeout, clearTimeout});
-  vm.runInContext(fs.readFileSync(require.resolve('../src/pkjs/index'), 'utf8'), app);
-  app.watchReady = true;
+  const entry = require.resolve('../prototype/src/pkjs/index');
+  const local = require('node:module').createRequire(entry);
+  const app = vm.createContext({require: name => {
+    if (name === 'message_keys') return keys;
+    if (name === 'lab_login') return '';
+    if (name.endsWith('/auth')) return {setQrHandler() {}};
+    return local(name);
+  }, Pebble, localStorage, setTimeout, clearTimeout});
+  vm.runInContext(fs.readFileSync(entry, 'utf8'), app);
+  app.feed = {send(...args) { telegram.push(args); return new Promise(() => {}); }};
   function fire(type, event) { events[type].forEach(fn => fn(event)); }
   function command(payload) { fire('appmessage', {payload}); }
   function resume() {
@@ -87,7 +84,7 @@ function mock(t) {
     end(reason, id = 1, count = 1) {
       command({LIVE_VOICE_END: reason, LIVE_VOICE_STREAM: id, LIVE_VOICE_INDEX: count});
     },
-    deliver() { command({Command: 'voice_send', ChatId: 'chat', ReplyTo: 'quote'}); }
+    deliver() { command({Command: 'voice_send', ChatId: 'chat', ReplyTo: 39}); }
   };
 }
 
@@ -110,7 +107,7 @@ test('interrupt and resume once; wait for tail and watch authorization, then sen
   assert.deepEqual(w.telegram, []);
   w.deliver();
   w.deliver();
-  assert.deepEqual(w.telegram, [['chat', 'Hello world! [voice dictated]', 'quote']]);
+  assert.deepEqual(w.telegram, [['chat', 'Hello world! [voice dictated]', 39]]);
 });
 
 test('cancelled audio and late socket callbacks cannot leak into the next message', t => {
@@ -133,7 +130,7 @@ test('cancelled audio and late socket callbacks cannot leak into the next messag
   w.flush();
   w.storage.set('clay-settings', JSON.stringify({Signature: '✓'}));
   w.deliver();
-  assert.deepEqual(w.telegram, [['chat', 'Only this ✓', 'quote']]);
+  assert.deepEqual(w.telegram, [['chat', 'Only this ✓', 39]]);
 });
 
 test('provider timeout, empty or oversized drafts never send partial text', t => {
@@ -151,14 +148,14 @@ test('provider timeout, empty or oversized drafts never send partial text', t =>
     w.flush();
     assert.deepEqual(w.telegram, []);
   }
-  assert.match(w.radio.at(-1)[w.keys.Status], /Too long/);
+  assert.match(w.radio.at(-1).Text, /Too long/);
 });
 
 test('voice takes priority over queued photos, not in-flight writes, without duplicating text on retry', t => {
   const w = mock(t);
   const photo = {[w.keys.Type]: 'image'};
-  w.app.sendToWatch(photo);
-  w.app.sendToWatch(photo);
+  w.app.radio(photo);
+  w.app.radio(photo);
   const ws = w.start();
   ws.text('Hi');
   assert.equal(w.radio.length, 1);

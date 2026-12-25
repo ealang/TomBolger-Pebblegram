@@ -1,3 +1,5 @@
+#include "compose.h"
+#include "media.h"
 #include "list.h"
 #include "thread.h"
 #include "reader.h"
@@ -62,6 +64,8 @@ static void navigate(const char *chat, uint32_t through, bool forward) {
 }
 
 static void failed(DictionaryIterator *out, AppMessageResult result, void *ctx) {
+  if (compose_failed(out, result)) return;
+  if (dict_find(out, MESSAGE_KEY_ImageToken)) return;
   deadline(300);
 }
 
@@ -98,7 +102,7 @@ static void burst(MenuLayer *menu, MenuIndex *index, void *data) {
 }
 
 static void receive(DictionaryIterator *in, void *context) {
-  if (!s_menu || reader_receive(in)) return;
+  if (!s_menu || compose_receive(in) || media_receive(in) || reader_receive(in)) return;
   Tuple *type = dict_find(in, MESSAGE_KEY_Type);
   if (!type || type->type != TUPLE_CSTRING) return;
   if (!strcmp(type->value->cstring, "login")) {
@@ -113,6 +117,7 @@ static void receive(DictionaryIterator *in, void *context) {
     s_waiting = s_forward = false;
     memset(&s_model, 0, sizeof(s_model));
     recent_clear();
+    media_clear();
     Tuple *text = dict_find(in, MESSAGE_KEY_Text);
     Tuple *count = dict_find(in, MESSAGE_KEY_Count);
     Tuple *qr = dict_find(in, MESSAGE_KEY_ImageData);
@@ -215,6 +220,13 @@ static void unload(Window *window) {
   layer_destroy(s_header);
 }
 
+static void redraw(void) {
+  if (!s_menu) return;
+  layer_mark_dirty(s_header);
+  layer_mark_dirty(menu_layer_get_layer(s_menu));
+  thread_redraw();
+}
+
 int main(void) {
   s_window = window_create();
   window_set_window_handlers(s_window, (WindowHandlers){ .load = load, .unload = unload });
@@ -225,11 +237,15 @@ int main(void) {
   app_message_register_inbox_received(receive);
   app_message_register_inbox_dropped(dropped);
   app_message_register_outbox_failed(failed);
-  app_message_open(2048, 256);
+  app_message_open(2048, 512);
+  media_init(redraw);
+  compose_init(redraw);
   deadline(5000);
   app_event_loop();
   s_exiting = true;
   if (s_send) app_timer_cancel(s_send);
+  compose_deinit();
+  media_clear();
   thread_destroy();
   window_destroy(s_window);
 }

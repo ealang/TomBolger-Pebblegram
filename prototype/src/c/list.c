@@ -1,3 +1,5 @@
+#include "compose.h"
+#include "media.h"
 // Adapted from Pebblegram's conversation list. No transport or cache logic.
 #include "list.h"
 #include <string.h>
@@ -232,8 +234,13 @@ void draw_header(Layer *layer, GContext *ctx) {
   GRect b = layer_get_bounds(layer);
   graphics_context_set_fill_color(ctx, TG_HEADER);
   graphics_fill_rect(ctx, b, 0, GCornerNone);
-  const char *title = !strncmp(s_notice, "Refresh failed", 14) ? "Offline" :
-                      ROUND_UI ? "Gram Lab" : "Pebblegram Lab";
+  const char *title = compose_status();
+  if (!title) title = !strncmp(s_notice, "Refresh failed", 14) ? "Offline" :
+#ifdef LAB_SIMULATOR
+    ROUND_UI ? "Gram Lab" : "Pebblegram Lab";
+#else
+    ROUND_UI ? "Gram" : "Pebblegram";
+#endif
   int x = ROUND_UI ? (b.size.w - text_width(title, font_bold18()) - 22) / 2 : 8;
   int y = ROUND_UI ? 10 : b.size.h / 2 - 12;
   draw_paper_plane(ctx, GPoint(x, y + 6), 4, GColorWhite, TG_HEADER);
@@ -291,7 +298,12 @@ void draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cell_index, voi
     round_span(line1_y + 10, line1_y + 10, 6, &left, &right);
     round_span(line2_y + 10, line2_y + 10, 6, &left, &right2);
   }
-  draw_avatar(ctx, avatar_c, avatar_r, chat->id, chat->title);
+  GBitmap *photo = media_get(chat->avatar);
+  if (photo) {
+    graphics_context_set_compositing_mode(ctx, GCompOpSet);
+    graphics_draw_bitmap_in_rect(ctx, photo, GRect(avatar_c.x - 15, avatar_c.y - 15, 30, 30));
+    graphics_context_set_compositing_mode(ctx, GCompOpAssign);
+  } else draw_avatar(ctx, avatar_c, avatar_r, chat->id, chat->title);
   if (selected && BW_UI) {
     graphics_context_set_stroke_color(ctx, on_selected);
     graphics_draw_circle(ctx, avatar_c, avatar_r);

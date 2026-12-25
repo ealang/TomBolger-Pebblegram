@@ -4,7 +4,7 @@
 // Renderable previews only. Full prefixes and sync state stay in PgModel.
 typedef struct {
   uint32_t id;
-  char preview[112], name[36], stamp[8];
+  char preview[112], name[36], stamp[8], image[24];
   uint8_t flags;
   int16_t height, width;
 } Bubble;

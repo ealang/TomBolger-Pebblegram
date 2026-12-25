@@ -1,24 +1,30 @@
-# Pebblegram model and sync prototype
+# Pebblegram model and sync
 
-The phone owns conversation and message data. The watch holds a bounded copy for
-rendering. [Pebblegram Lab](../prototype) uses GramJS on the phone, with
-the Telegram login code, QR and two-step flow from Pebblegram. Build with
-\`cd prototype && pebble build\`. Lab has its own UUID and settings; open
-Lab's gear in the Pebble app to sign in separately. The login page is bundled,
-not hosted. This version reads messages without sending, marking chats read,
-or downloading image bytes. It does not replace the main app.
+Run `pebble build` at the repository root for the live app. The root manifest
+retains Pebblegram's UUID and saved phone settings. The active UI and phone
+entry point are in `prototype/src`; the root build adds the shared voice,
+authentication and image code from `src`. The old monolithic app and JS
+entry point are not built. The login/settings form is bundled locally.
 
-## When Lab requests data
+Select **Voice message** at the bottom of a chat, or hold a message to
+dictate a quoted reply. Time 2 and Round 2 stream transcription; other
+targets use native dictation. The watch snapshots chat and message IDs
+before recording and authorizes delivery only after completion. The phone
+consumes the draft once, appends the configured signature if it fits, and
+does not retry an ambiguous Telegram send. Check the conversation before
+resending if the header says **Send unconfirmed**.
+
+## When Pebblegram requests data
 
 - At launch after login, back to the list and manual refresh (hold Select
   on a conversation), fetch up to 20 main-folder dialogs from Telegram.
-- Opening a conversation always fetches the newest 24 messages via the
+- Opening a conversation always fetches the newest 12 messages via the
   dialog's input peer. The watch displays up to nine; cached bubbles never
   suppress the request. Returning to live also refreshes the latest slice.
 - Scroll positions within a page stay on the watch. At history boundaries
   the watch requests an overlapping window, usually moving four messages.
   The phone serves it locally when possible; otherwise it requests up to
-  24 older or newer messages. The active slice retains at most nine extra
+  12 older or newer messages. The active slice retains at most nine extra
   rows of overlap when moving forward.
 - Telegram notifications for new messages, edits, deletions and read-state
   changes are coalesced for 400 ms. Refresh the dialog list and the affected
@@ -33,11 +39,20 @@ or downloading image bytes. It does not replace the main app.
   read uses the newest view number rather than discarding a slow reply.
   A failed Telegram read shows an error; retry by reopening or refreshing.
 
+- After the watch displays a fresh live tail for 450 ms, it sends the
+  last visible ID. The phone marks an unread chat through that ID, not
+  through messages that might have arrived since. Previews and history
+  do not trigger reads.
+- Visible rows request avatars and photo/still thumbnails by token. The
+  phone returns one small bitmap per request, not full media. The watch
+  caches eight images and falls back to initials or text when unavailable.
+  Voice events take priority over queued image and sync packets.
+
 ## Trying the simulator
 
-Use \`LAB_SIMULATOR=1 pebble build\` in \`prototype/\` for deterministic tests
+Use `pebble build` in `prototype/` for deterministic tests
 with no Telegram client. This replaces Lab only. Source paths below are
-relative to \`prototype/\`.
+relative to `prototype/`.
 
 Twenty synthetic conversations load progressively. Select opens a conversation;
 hold Select on the list to inject a burst of twelve. Every ten seconds another
@@ -56,7 +71,7 @@ On reopen the watch immediately draws up to three cached bubbles, then
 requests the latest window as usual. Only completed windows without newer
 messages replace a preview. Paged history and partial batches do not. This
 is a display cache, not part of the phone's acknowledged sync state. It
-keeps three peers by last visit in RAM (1,612 bytes on Time 2), not message
+keeps three peers by last visit in RAM, not message
 bodies. Restarting the app clears it. A tap before refresh completes waits
 for the matching message ID in the fresh window.
 
@@ -121,8 +136,7 @@ From the repository root, run `node --test test/*.test.js` with a C compiler. Th
 JavaScript packets through the watch receiver with a host Dictionary shim.
 It does not exercise Bluetooth, the UI, or a real Telegram session.
 
-Images, phone eviction policy and a real Telegram adapter
-are not part of this lab yet.
+The Lab simulator omits voice, media downloads and Telegram read receipts.
 
 ## Touch regression check (Time 2)
 

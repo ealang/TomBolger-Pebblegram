@@ -2,7 +2,7 @@
   "name": "Pebblegram",
   "author": "Bolger Innovations",
   "license": "Apache-2.0",
-  "version": "3.9.0",
+  "version": "3.11.0",
   "keywords": [
     "pebble-app"
   ],
@@ -73,7 +73,11 @@
       "LIVE_VOICE_EVENT",
       "LIVE_VOICE_TEXT",
       "LIVE_VOICE_INDEX",
-      "LIVE_VOICE_END"
+      "LIVE_VOICE_END",
+      "SyncView",
+      "SyncTime",
+      "SyncBytes",
+      "SyncFlags"
     ],
     "resources": {
       "media": [

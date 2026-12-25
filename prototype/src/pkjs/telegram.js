@@ -1,6 +1,6 @@
-// Read-only GramJS adapter. Keep input peers (including access hashes) on the
+// GramJS adapter. Keep input peers (including access hashes) on the
 // phone. Watch IDs are stable, type-qualified strings, never JS numbers.
-var PAGE = 24;
+var PAGE = 12;
 var WINDOW = 9;
 
 function peerId(p) {
@@ -38,6 +38,8 @@ function dialog(d, order) {
   var read = Number(raw.readOutboxMaxId) || 0;
   return {
     id: id, peer: d.inputEntity, readMax: read,
+    avatar: entity.photo && entity.photo.photoId ? 'a:' + entity.photo.photoId : '',
+    entity: entity,
     title: d.title || d.name || name(entity) || 'Telegram',
     preview: (sender ? sender + ': ' : '') + text(d.message),
     lastId: m.id || raw.topMessage || 0, time: seconds(m.date || d.date),
@@ -49,8 +51,12 @@ function dialog(d, order) {
 }
 
 function message(m, chat) {
+  var media = m.media || {};
+  var photo = media.photo || (media.document && media.document.thumbs && media.document);
+  if (media.spoiler || media.ttlSeconds || !photo || !photo.id) photo = null;
   return {
     id: m.id, sender: m.out ? 'You' : name(m.sender) || (chat.group ? '' : chat.title),
+    image:photo ? 'p:' + photo.id : '', source:photo ? m : null,
     text: text(m), time: seconds(m.date), outgoing: !!m.out, edited: !!m.editDate,
     read: !!m.out && m.id <= chat.readMax, replyTo: m.replyTo && m.replyTo.replyToMsgId || 0
   };
@@ -208,7 +214,59 @@ function create(getClient, model, publish, failure) {
     run();
   }
 
-  return {request: request, close: function() {
+  function send(id, text, reply) {
+    var peer = peers[id] && peers[id].peer;
+    if (!peer || disposed) return Promise.reject(new Error('Chat unavailable'));
+    // A timeout is ambiguous. Never retry a potentially successful send.
+    return rpc(Promise.resolve().then(getClient).then(function(next) {
+      if (disposed) throw new Error('Logged out');
+      bind(next);
+      var options = {message:text, parseMode:false};
+      if (reply) options.replyTo = reply;
+      return next.sendMessage(peer, options);
+    })).then(function() {
+      if (disposed) return;
+      listDirty = true;
+      if (view && view.ChatId === id) threadDirty = true;
+      run();
+    });
+  }
+
+  // Only acknowledge a live tail the watch actually displayed. A page request
+  // or an event while reading older history is not a read receipt.
+  function read(id, last) {
+    var chat = peers[id];
+    if (disposed || !chat || !page || page.id !== id || !last || !view || view.ChatId !== id ||
+        view.MessageId || page.newer || (!chat.unread && !chat.unreadMark && last <= chat.lastId) ||
+        !page.rows.some(function(row) { return row.id === last; })) return;
+    return rpc(client.markAsRead(chat.peer, last)).then(function() {
+      if (disposed) return;
+      listDirty = true;
+      run();
+    }, function() {}); // Keep the real unread count on error.
+  }
+
+  function image(token) {
+    if (token[0] === 'a') {
+      for (var id in peers) {
+        if (peers[id].avatar === token) return rpc(client.downloadProfilePhoto(peers[id].entity, {isBig:false}));
+      }
+    } else if (page) {
+      for (var i = 0; i < page.rows.length; ++i) {
+        var row = page.rows[i];
+        if (row.image !== token) continue;
+        var media = row.source.media;
+        var sizes = media.photo ? media.photo.sizes : media.document.thumbs;
+        var thumb = (sizes || []).filter(function(s) {
+          return s.w && s.h && s.w <= 640 && s.h <= 640 && s.className !== 'VideoSize';
+        }).sort(function(a,b) { return a.w*a.h-b.w*b.h; })[0];
+        if (thumb) return rpc(client.downloadMedia(row.source, {thumb:thumb.type || thumb}));
+      }
+    }
+    return Promise.reject(new Error('Thumbnail unavailable'));
+  }
+
+  return {request: request, send:send, read:read, image:image, close: function() {
     disposed = true;
     if (timer) clearTimeout(timer);
     bind(null);

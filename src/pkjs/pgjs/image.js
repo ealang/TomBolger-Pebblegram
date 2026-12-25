@@ -1,4 +1,3 @@
-var telegram = require('./telegram');
 var codecs = require('./codecs.bundle');
 var imageCache = {};
 var imageCacheOrder = [];
@@ -840,7 +839,7 @@ function imageBytes(chatId, messageId, request, status) {
     status('Downloading');
   }
   return withTimeout(Promise.resolve().then(function() {
-    return telegram.downloadMedia(chatId, messageId, {
+    return require('./telegram').downloadMedia(chatId, messageId, {
       targetWidth: width,
       targetHeight: height,
       cancelled: isCancelled
@@ -938,7 +937,7 @@ function avatarBytes(chatId, size, blackAndWhite) {
     return imageInflight[key];
   }
   var job = withTimeout(Promise.resolve().then(function() {
-    return telegram.downloadProfilePhoto(chatId);
+    return require('./telegram').downloadProfilePhoto(chatId);
   }), 'avatar timed out', MEDIA_PIPELINE_TIMEOUT_MS).then(function(raw) {
     var bytes = toUint8Array(raw);
     if (!bytes || !bytes.length) {
@@ -962,7 +961,19 @@ function cancelImageRequests() {
   foregroundImageGeneration += 1;
 }
 
+// One bounded PBI per AppMessage. Preserve the aspect ratio of inline stills.
+function thumbnail(raw, avatar, mono) {
+  var source = rgbaBuffer(toUint8Array(raw));
+  if (avatar) return encodeAvatar(source, 30, mono);
+  var scale = Math.min(72 / source.width, 48 / source.height);
+  var w = Math.max(1, Math.round(source.width * scale));
+  var h = Math.max(1, Math.round(source.height * scale));
+  var rgb = resizeForWatch(source, w, h);
+  return mono ? encodePbi1(rgb, w, h, 'photo') : encodePbiIndexed(rgb, w, h, 4, 'photo');
+}
+
 module.exports = {
+  thumbnail: thumbnail,
   imageBytes: imageBytes,
   packBits: packBits,
   choosePhotoPlan: choosePhotoPlan,

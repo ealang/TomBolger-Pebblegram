@@ -56,15 +56,14 @@ test('Lab reads through typed input peers, pages locally then fetches missing hi
   assert.equal(latest.rows.length,9);
   assert.equal(latest.rows.at(-1).MessageId,210);
   assert.equal(client.calls.length,2);
-  await open(chat,198);
-  await open(chat,186);
-  await open(chat,174);
+  assert.deepEqual(client.calls.at(-1), ['messages',{limit:12}]);
+  await open(chat,201);
   assert.equal(client.calls.length,2);
   const older = await open(chat,162);
-  assert.deepEqual(client.calls.at(-1), ['messages',{limit:24,offsetId:163}]);
+  assert.deepEqual(client.calls.at(-1), ['messages',{limit:12,offsetId:163}]);
   assert.ok(older.newer);
   const newer = await open(chat,162,1);
-  assert.deepEqual(client.calls.at(-1), ['messages',{limit:24,minId:162,reverse:true}]);
+  assert.deepEqual(client.calls.at(-1), ['messages',{limit:12,minId:162,reverse:true}]);
   assert.equal(newer.rows.at(-1).MessageId,174);
   await open('');
   client.rows.push({id:213,message:'a'.repeat(457)+'🌎 tail', date:2300});
@@ -122,6 +121,7 @@ test('Lab phone entry: no traffic before login, local settings, watch refresh an
   };
   vm.runInNewContext(fs.readFileSync(entry,'utf8'), {
     require: name => name.endsWith('/auth') ? auth :
+      name.endsWith('/voice_draft') ? {init() {}} :
       name === 'lab_login' ? fs.readFileSync('src/pkjs/config.html','utf8') :
       name === 'message_keys' ? {} : local(name),
     setTimeout, clearTimeout,
@@ -183,4 +183,89 @@ test('Lab: failed open recovers from a fresh request without a stale page', asyn
   assert.equal(published[0].SyncView,2);
   assert.equal(model.window(chat).rows.length,9);
   feed.close();
+});
+
+test('mark only the displayed live tail as read, never a preview or pinned history', async () => {
+  const client = makeClient(), model = Model.create(), reads = [];
+  client.markAsRead = async (peer, id) => { reads.push([peer, id]); };
+  const feed = Telegram.create(() => client, model, () => {}, assert.fail);
+  feed.request({Command:'sync_start',ChatId:chat,MessageId:0});
+  await settle();
+  assert.equal(reads.length,0);
+  feed.read(chat,999);
+  feed.read('g:1',210);
+  assert.equal(reads.length,0);
+  await feed.read(chat,210);
+  await settle();
+  assert.equal(client.calls.at(-1)[0],'dialogs');
+  feed.request({Command:'sync_view',ChatId:chat,MessageId:198});
+  await settle();
+  feed.read(chat,198);
+  assert.deepEqual(reads,[[client.peer,210]]);
+  feed.close();
+});
+
+test('send uses the original typed peer and reply ID even after navigation; never retries an ambiguous send', async () => {
+  const client = makeClient(), model = Model.create(), sends = [];
+  client.sendMessage = async (peer, opts) => {
+    sends.push([peer, opts]);
+    if (sends.length > 1) throw new Error('lost confirmation');
+  };
+  const feed = Telegram.create(() => client, model, () => {}, assert.fail);
+  feed.request({Command:'sync_start',ChatId:chat,MessageId:0});
+  await settle();
+  feed.request({Command:'sync_view',ChatId:''});
+  await settle();
+  await feed.send(chat,'a **literal** reply',207);
+  await settle();
+  assert.deepEqual(sends, [[client.peer,{message:'a **literal** reply',replyTo:207,parseMode:false}]]);
+  await assert.rejects(feed.send(chat,'test',0), /lost confirmation/);
+  assert.equal(sends.length,2);
+  assert.equal(sends[1][1].replyTo,undefined);
+  feed.close();
+  await assert.rejects(feed.send(chat,'test',0),/unavailable/);
+  assert.equal(sends.length,2);
+});
+
+test('request avatars and thumbnails only on demand and omit spoilers and expiring media', async () => {
+  const client = makeClient(), model = Model.create(), calls = [];
+  const original = client.getDialogs;
+  const entity = {photo:{photoId:923456789012345678n}};
+  client.getDialogs = async options => {
+    const dialogs = await original(options);
+    dialogs[0].entity = entity;
+    return dialogs;
+  };
+  const photo = {id:1234567890123456789n, sizes:[{type:'x',w:1200,h:800},{type:'s',w:90,h:60}]};
+  client.rows.at(-1).media = {photo};
+  client.rows.at(-2).media = {photo,spoiler:true};
+  client.rows.at(-3).media = {photo,ttlSeconds:30};
+  client.downloadProfilePhoto = async (...args) => calls.push(args);
+  client.downloadMedia = async (...args) => calls.push(args);
+  const feed = Telegram.create(() => client, model, () => {}, assert.fail);
+  feed.request({Command:'sync_start',ChatId:chat,MessageId:0});
+  await settle();
+  const rows = model.window(chat).rows;
+  assert.deepEqual(rows.slice(-3).map(m=>m.ImageToken),['','','p:'+photo.id]);
+  assert.equal(calls.length,0);
+  await feed.image(model.list().rows[0].ImageToken);
+  await feed.image(rows.at(-1).ImageToken);
+  assert.deepEqual(calls,[[entity,{isBig:false}],[client.rows.at(-1),{thumb:'s'}]]);
+  await assert.rejects(feed.image('p:123'), /unavailable/);
+  feed.close();
+});
+
+test('phone thumbnails fit the watch inbox and use the correct PBI formats', () => {
+  const image = require('../src/pkjs/pgjs/image');
+  const raw = fs.readFileSync('resources/images/menu_icon.png');
+  for (const mono of [true,false]) {
+    for (const avatar of [true,false]) {
+      const bytes = image.thumbnail(raw,avatar,mono);
+      const w = bytes[8], h = bytes[10];
+      assert.ok(bytes.length <= 1756 && w <= 72 && h <= 48);
+      if (avatar) assert.deepEqual([w,h],[30,30]);
+      assert.equal(bytes[2],mono ? 0 : 8);
+      assert.equal(bytes.length,bytes[0]*h + (mono ? 12 : 28));
+    }
+  }
 });
