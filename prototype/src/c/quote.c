@@ -4,6 +4,7 @@
 #include "long_text_window.h"
 #include "list.h"
 #include "voice.h"
+#include <string.h>
 
 // One window, two independent scroll positions. Build the draft offscreen
 // from the same deltas the phone accumulates, including the final words.
@@ -11,6 +12,9 @@ static Window *s_window;
 static LongTextLayer *s_original, *s_draft;
 static Layer *s_title;
 static const char *s_label;
+static char s_preview[96];
+#define TITLE_PAD PBL_IF_ROUND_ELSE(66, 8)
+#define TITLE_FONT fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD)
 // Round text already has a top inset; put the header inside it.
 #define TOP PBL_IF_ROUND_ELSE(0, HEADER_H)
 static QuoteDone s_done;
@@ -24,14 +28,46 @@ static void header(Layer *layer, GContext *ctx) {
   graphics_context_set_fill_color(ctx, GColorCobaltBlue);
   graphics_fill_rect(ctx, r, 0, GCornerNone);
   graphics_context_set_text_color(ctx, GColorWhite);
-  graphics_draw_text(ctx, s_label, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
-      GRect(0, PBL_IF_ROUND_ELSE(10, 3), r.size.w, 23),
+  graphics_draw_text(ctx, s_label, TITLE_FONT,
+      GRect(TITLE_PAD, PBL_IF_ROUND_ELSE(10, 3), r.size.w - 2 * TITLE_PAD, 23),
       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 }
 
 static void title(const char *label) {
   s_label = label;
   layer_mark_dirty(s_title);
+}
+
+// Keep only a single line here. Deltas can continue a word, so never
+// insert a separator or change the actual draft used for review.
+static void preview(const char *delta) {
+  size_t used = strlen(s_preview), add = strlen(delta);
+  if (add >= sizeof(s_preview)) {
+    delta += add - (sizeof(s_preview) - 1);
+    used = 0;
+  } else if (used + add >= sizeof(s_preview)) {
+    size_t keep = sizeof(s_preview) - 1 - add;
+    memmove(s_preview, s_preview + used - keep, keep);
+    used = keep;
+  }
+  strcpy(s_preview + used, delta);
+  for (char *p = s_preview + used; *p; ++p) {
+    if (*p == '\n' || *p == '\r' || *p == '\t') *p = ' ';
+  }
+
+  GFont font = TITLE_FONT;
+  int width = layer_get_bounds(s_title).size.w - 2 * TITLE_PAD;
+  char *start = s_preview;
+  while ((*start & 0xc0) == 0x80 || *start == ' ') ++start;
+  while (*start && graphics_text_layout_get_content_size(start, font, GRect(0, 0, 2048, 50),
+      GTextOverflowModeWordWrap, GTextAlignmentLeft).w > width) {
+    char *next = strchr(start, ' ');
+    while (next && *next == ' ') ++next;
+    if (next && *next) start = next;
+    else do { ++start; } while ((*start & 0xc0) == 0x80);
+  }
+  memmove(s_preview, start, strlen(start) + 1);
+  title(*s_preview ? s_preview : "Quote reply");
 }
 
 bool quote_active(void) { return s_window != NULL; }
@@ -81,6 +117,7 @@ static void event(VoiceEvent kind, const char *text, void *context) {
       return;
     }
     if (*text) s_has_text = true;
+    if (s_phase == Recording) preview(text);
   } else if (kind == VoiceCompleted) {
     s_phase = Ready;
     title(s_has_text ? "Select to send" : "Back to retry");
@@ -93,6 +130,7 @@ static void event(VoiceEvent kind, const char *text, void *context) {
 static void record(void) {
   s_phase = Recording;
   s_has_text = false;
+  s_preview[0] = 0;
   title("Quote reply");
   quote_layout();
   if (!voice_record_with_policy(VoiceNoWindow, event, NULL)) finish(false, "Recorder busy");
