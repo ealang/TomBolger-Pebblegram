@@ -151,6 +151,8 @@ test('Lab phone entry: no traffic before login, local settings, watch refresh an
   assert.equal(reset.QuickReplies,'');
   assert.equal(reset.TextSize,3);
   assert.equal(reset.BubbleSize,1);
+  assert.equal(reset.BubbleBold,1);
+  assert.equal(reset.TextBold,0);
   handlers.showConfiguration();
   const html = decodeURIComponent(url);
   const fields = {};
@@ -159,6 +161,8 @@ test('Lab phone entry: no traffic before login, local settings, watch refresh an
   }};
   vm.runInNewContext(html.split('<script>')[1].split('</script>')[0],{document});
   assert.equal(fields.textSize.value,'3');
+  assert.equal(fields.bubbleBold.checked,true);
+  assert.equal(fields.textBold.checked,false);
   assert.equal(fields.bubbleSize.value,'1');
   assert.equal(fields.quickReplies.value,'');
   fields.quickReplies.focus = () => {};
@@ -173,12 +177,18 @@ test('Lab phone entry: no traffic before login, local settings, watch refresh an
   for (const size of [0,1,2,3]) {
     fields.bubbleSize.value = String(3-size);
     fields.textSize.value = String(size);
+    fields.bubbleBold.checked = !!(size & 1);
+    fields.textBold.checked = !!(size & 2);
     fields.save.click();
     handlers.webviewclosed({response:document.location.split('#')[1]});
     assert.equal(packets.at(-1).Type,'settings');
     assert.equal(packets.at(-1).TextSize,size);
     assert.equal(packets.at(-1).BubbleSize,3-size);
     const prefs = JSON.parse(storage.get('clay-settings'));
+    assert.equal(prefs.BubbleBold,size & 1);
+    assert.equal(prefs.TextBold,size >> 1);
+    assert.equal(packets.at(-1).BubbleBold,prefs.BubbleBold);
+    assert.equal(packets.at(-1).TextBold,prefs.TextBold);
     assert.equal(prefs.TextSize,size);
     assert.equal(prefs.BubbleSize,3-size);
     assert.equal(prefs.Signature,'test');
@@ -188,11 +198,18 @@ test('Lab phone entry: no traffic before login, local settings, watch refresh an
   handlers.showConfiguration();
   vm.runInNewContext(decodeURIComponent(url).split('<script>')[1].split('</script>')[0],{document});
   assert.equal(fields.quickReplies.value,replies);
+  assert.equal(fields.bubbleBold.checked,true);
+  assert.equal(fields.textBold.checked,true);
   fields.quickReplies.value = '';
   fields.save.click();
   handlers.webviewclosed({response:document.location.split('#')[1]});
   assert.equal(packets.at(-1).QuickReplies,'');
   assert.equal(JSON.parse(storage.get('clay-settings')).QuickReplies,'');
+  storage.set('clay-settings',JSON.stringify({TextBold:'1',BubbleBold:0}));
+  handlers.showConfiguration();
+  vm.runInNewContext(decodeURIComponent(url).split('<script>')[1].split('</script>')[0],{document});
+  assert.equal(fields.bubbleBold.checked,false);
+  assert.equal(fields.textBold.checked,true);
   storage.set('clay-settings','{}');
   handlers.showConfiguration();
   vm.runInNewContext(decodeURIComponent(url).split('<script>')[1].split('</script>')[0],{document});

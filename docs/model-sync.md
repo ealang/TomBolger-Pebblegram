@@ -14,11 +14,11 @@ consumes the draft once, appends the configured signature if it fits, and
 does not retry an ambiguous Telegram send. Check the conversation before
 resending if the header says **Send unconfirmed**.
 
-**Chat bubble text size** and **Full message text size** are independent
-(Gothic Bold 14, 18, 24 or 28). Bubbles default to Medium (18); the reader
-keeps the previous message size or defaults to Large (24), matching live
-dictation on Time 2. The phone sends both on Save and the first list reset.
-Changing size reflows open messages without a Telegram fetch. Titles,
+Chat bubbles and full messages have independent size and bold settings
+(Gothic 14, 18, 24 or 28). Bubbles default to Medium Bold (18); the reader
+defaults to Large Regular (24). Saved preferences take precedence. The phone
+sends them on Save and the first list reset. Changing the font reflows open
+messages without a Telegram fetch. Titles,
 timestamps, conversation list and dictation UI keep their existing fonts.
 
 ## When Pebblegram requests data

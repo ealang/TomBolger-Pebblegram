@@ -169,6 +169,7 @@
         <option value="2">Large</option>
         <option value="3">Extra large</option>
       </select>
+      <label><input id="bubbleBold" type="checkbox" style="width:auto"> Bold chat previews</label>
       <label for="textSize">Full message text size</label>
       <select id="textSize">
         <option value="0">Small</option>
@@ -176,6 +177,7 @@
         <option value="2" selected>Large</option>
         <option value="3">Extra large</option>
       </select>
+      <label><input id="textBold" type="checkbox" style="width:auto"> Bold full messages</label>
       <label for="quickReplies">Quick replies</label>
       <textarea id="quickReplies" rows="4"></textarea>
       <div class="hint">One per line, up to 12 replies of 80 UTF-8 bytes each. Hold Reply to choose one. Selecting sends it immediately without a signature.</div>
@@ -279,7 +281,9 @@
       document.getElementById('voice').hidden = false;
       document.getElementById('photos').checked = query.photos !== false;
       document.getElementById('bubbleSize').value = String(query.BubbleSize);
+      document.getElementById('bubbleBold').checked = query.BubbleBold === 1;
       document.getElementById('textSize').value = String(query.TextSize);
+      document.getElementById('textBold').checked = query.TextBold === 1;
       document.getElementById('quickReplies').value = query.QuickReplies || '';
       document.getElementById('signature').value = query.signature || '';
       document.getElementById('voiceKey').placeholder = query.hasKey ? 'Saved' : 'Not set';
@@ -353,7 +357,9 @@
       if (query.hasSession === '1' && !resetSession) {
         data.ShowPhotos = document.getElementById('photos').checked;
         data.BubbleSize = Number(document.getElementById('bubbleSize').value);
+        data.BubbleBold = Number(document.getElementById('bubbleBold').checked);
         data.TextSize = Number(document.getElementById('textSize').value);
+        data.TextBold = Number(document.getElementById('textBold').checked);
         var box = document.getElementById('quickReplies');
         var lines = box.value.split(/\r?\n/).map(function(line) { return line.trim(); }).filter(Boolean);
         if (lines.length > 12 || lines.some(function(line) {

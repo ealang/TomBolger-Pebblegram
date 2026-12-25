@@ -20,7 +20,12 @@ function watchSettings(prefs) {
   function size(value, fallback) {
     return /^[0-3]$/.test(String(value)) ? Number(value) : fallback;
   }
+  // Older settings pages stored TextBold as '0' or '1'.
+  function bold(value, fallback) {
+    return value == null ? fallback : Number(Number(value) === 1);
+  }
   return {BubbleSize:size(prefs.BubbleSize, 1), TextSize:size(prefs.TextSize, 2),
+    BubbleBold:bold(prefs.BubbleBold, 1), TextBold:bold(prefs.TextBold, 0),
     QuickReplies:typeof prefs.QuickReplies === 'string' ? prefs.QuickReplies : ''};
 }
 

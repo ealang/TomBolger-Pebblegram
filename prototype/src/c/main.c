@@ -101,16 +101,22 @@ static void burst(MenuLayer *menu, MenuIndex *index, void *data) {
 #endif
 }
 
+#ifndef LAB_SIMULATOR
+static uint8_t setting(DictionaryIterator *in, uint32_t key, uint8_t fallback) {
+  Tuple *t = dict_find(in, key);
+  return t && (t->type == TUPLE_UINT || t->type == TUPLE_INT) ? t->value->uint8 : fallback;
+}
+#endif
+
 static void receive(DictionaryIterator *in, void *context) {
   if (!s_menu || compose_receive(in) || media_receive(in) || reader_receive(in)) return;
   Tuple *type = dict_find(in, MESSAGE_KEY_Type);
   if (!type || type->type != TUPLE_CSTRING) return;
 #ifndef LAB_SIMULATOR
-  Tuple *bubbles = dict_find(in, MESSAGE_KEY_BubbleSize);
-  Tuple *reader = dict_find(in, MESSAGE_KEY_TextSize);
-  if (bubbles && (bubbles->type == TUPLE_UINT || bubbles->type == TUPLE_INT) &&
-      reader && (reader->type == TUPLE_UINT || reader->type == TUPLE_INT))
-    thread_set_text_sizes(bubbles->value->uint8, reader->value->uint8);
+  if (dict_find(in, MESSAGE_KEY_BubbleSize)) {
+    thread_set_fonts(setting(in, MESSAGE_KEY_BubbleSize, 1), setting(in, MESSAGE_KEY_BubbleBold, 1),
+                     setting(in, MESSAGE_KEY_TextSize, 2), setting(in, MESSAGE_KEY_TextBold, 0));
+  }
   if (!strcmp(type->value->cstring, "settings")) return;
 #endif
   if (!strcmp(type->value->cstring, "login")) {

@@ -2,7 +2,7 @@
   "name": "Pebblegram",
   "author": "Bolger Innovations",
   "license": "Apache-2.0",
-  "version": "3.27.0",
+  "version": "3.28.0",
   "keywords": [
     "pebble-app"
   ],
@@ -79,7 +79,8 @@
       "SyncBytes",
       "SyncFlags",
       "BubbleSize",
-      "QuickReplies"
+      "QuickReplies",
+      "BubbleBold"
     ],
     "resources": {
       "media": [
