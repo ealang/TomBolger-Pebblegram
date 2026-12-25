@@ -217,7 +217,7 @@ static void draw(GContext *ctx, const Layer *cell, MenuIndex *index, void *data)
     graphics_context_set_fill_color(ctx, selected ? TG_SELECT_RING : GColorWhite);
     graphics_fill_rect(ctx, bar, 14, GCornersAll);
     graphics_context_set_text_color(ctx, selected ? GColorWhite : GColorBlack);
-    graphics_draw_text(ctx, "Voice message", fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
+    graphics_draw_text(ctx, "Reply", fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
         GRect(SIDE, 6, bar.size.w, 24), GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
     return;
   }
