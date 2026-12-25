@@ -171,3 +171,20 @@ test('voice takes priority over queued photos, not in-flight writes, without dup
   w.deliver();
   assert.equal(w.telegram[0][1], 'Hi [voice dictated]');
 });
+
+test('review can discard a completed take; only the confirmed retake is sent as a quote', t => {
+  const w = mock(t);
+  for (const [i, text] of ['Discard this', 'Second take'].entries()) {
+    const ws = w.start();
+    ws.text(text);
+    w.stop();
+    w.end('finish', i + 1);
+    ws.text(' with tail');
+    ws.complete();
+    w.flush();
+    assert.equal(w.radio.at(-1).LIVE_VOICE_EVENT, 'completed');
+    assert.deepEqual(w.telegram, []);
+  }
+  w.deliver();
+  assert.deepEqual(w.telegram, [['chat', 'Second take with tail [voice dictated]', 39]]);
+});

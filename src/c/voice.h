@@ -2,7 +2,7 @@
 
 #include <pebble.h>
 
-typedef enum { VoiceDismissOnCompletion, VoiceDismissOnStop } VoiceDismissal;
+typedef enum { VoiceDismissOnCompletion, VoiceDismissOnStop, VoiceNoWindow } VoiceDismissal;
 typedef enum { VoiceStarted, VoiceText, VoiceCompleted, VoiceCancelled, VoiceError } VoiceEvent;
 
 // One dictation, including any notification pauses. Text is borrowed for the
@@ -19,6 +19,7 @@ void voice_deinit(void);  // App shutdown: no callback.
 // A local failure can precede Started. The terminal callback releases the
 // recorder; closing the window does not. DismissOnStop needs a window below it.
 bool voice_record(VoiceHandler handler, void *context);
+// VoiceNoWindow: host supplies UI and calls voice_stop / voice_cancel.
 bool voice_record_with_policy(VoiceDismissal policy, VoiceHandler handler, void *context);
 void voice_stop(void);    // Select: stop the mic and drain the last words.
 bool voice_cancel(void);  // Back: discard and await cleanup. False if already idle.

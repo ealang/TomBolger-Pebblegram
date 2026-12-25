@@ -310,6 +310,16 @@ ScrollLayer *long_text_layer_get_scroll_layer(LongTextLayer *r) {
   return r->scroll;
 }
 
+void long_text_layer_set_height(LongTextLayer *r, int height) {
+  Layer *layer = scroll_layer_get_layer(r->scroll);
+  GRect frame = layer_get_frame(layer);
+  if (height < 1 || height == frame.size.h) return;
+  frame.size.h = height;
+  layer_set_frame(layer, frame);
+  layer_set_frame(r->indicator, GRect(0, 0, frame.size.w, height));
+  scroll_layer_set_content_offset(r->scroll, scroll_layer_get_content_offset(r->scroll), false);
+}
+
 void long_text_layer_destroy(LongTextLayer *r) {
   if (!r) return;
   if (r->hide_timer) app_timer_cancel(r->hide_timer);

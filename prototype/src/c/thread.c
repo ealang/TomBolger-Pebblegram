@@ -22,6 +22,7 @@ static AppTimer *s_settle;
 // A preview is display-only until the phone supplies the new active window.
 static bool s_preview, s_failed;
 static uint32_t s_pending_open;
+static bool s_pending_quote;
 static Bubble s_rows[9];
 static uint8_t s_bubble_size = 1, s_reader_size = 2;
 
@@ -268,19 +269,40 @@ static int16_t height(MenuLayer *menu, MenuIndex *index, void *data) {
   return index->row < s_count ? s_rows[index->row].height + 6 : can_compose() ? COMPOSE_H : 100;
 }
 
-static void open_by_id(uint32_t id) {
-  if (strcmp(s_chat, s_model->chat_id)) return;
+static void open_by_id(uint32_t id, bool quote) {
+  if (window_stack_get_top_window() != s_window || strcmp(s_chat, s_model->chat_id)) return;
   for (int i = 0; i < s_model->thread.count; i++) {
     PgMessage *m = &s_model->messages[i];
     if (m->id == id) {
-      reader_open(s_chat, m, message_font(s_reader_size));
+      GFont font = message_font(s_reader_size);
+#ifdef LIVE_MIC
+      if (quote) {
+        compose_quote(s_chat, m, font);
+        return;
+      }
+#endif
+      reader_open(s_chat, m, font);
       return;
     }
   }
 }
 
+static void open_row(int row, bool quote) {
+  uint32_t id = s_rows[row].id;
+#ifndef LIVE_MIC
+  if (quote) {
+    compose_start(s_chat, id);
+    return;
+  }
+#endif
+  if (s_preview) {
+    s_pending_open = id;
+    s_pending_quote = quote;
+  } else open_by_id(id, quote);
+}
+
 static void hold_row(MenuLayer *menu, MenuIndex *index, void *data) {
-  if (index->row < s_count) compose_start(s_chat, s_rows[index->row].id);
+  if (index->row < s_count) open_row(index->row, true);
   else if (index->row == s_count && can_compose()) compose_options(s_chat);
 }
 
@@ -290,9 +312,7 @@ static void open_message(MenuLayer *menu, MenuIndex *index, void *data) {
     return;
   }
   if (index->row >= s_count) return;
-  uint32_t id = s_rows[index->row].id;
-  if (s_preview) s_pending_open = id;
-  else open_by_id(id);
+  open_row(index->row, false);
 }
 
 static int row_top(int index) {
@@ -347,8 +367,9 @@ static void settled(void *context) {
   }
 }
 
-// Native menu touch handles taps and pans, but not Select-long. Arm only
-// over the actual compose row, which need not be the selected row.
+// The touched row need not be selected. Recheck its message ID after
+// the hold so an incoming update cannot silently retarget a reply.
+static uint32_t s_held_id;
 static AppTimer *s_hold;
 static GPoint s_start;
 
@@ -357,23 +378,34 @@ static void cancel_hold(void) {
   s_hold = NULL;
 }
 
-static bool over_compose(void) {
-  if (!s_menu || !can_compose() || window_stack_get_top_window() != s_window) return false;
-  int y = s_start.y - HEADER_H + scroll_y() - row_top(s_count);
-  return s_start.y >= HEADER_H && y >= 0 && y < COMPOSE_H;
+static int touched_row(void) {
+  if (!s_menu || s_start.y < HEADER_H || window_stack_get_top_window() != s_window) return -1;
+  int y = s_start.y - HEADER_H + scroll_y();
+  if (y < 0) return -1;
+  for (int i = 0; i < s_count; ++i) {
+    y -= s_rows[i].height + 6;
+    if (y < 0) return i;
+  }
+  return can_compose() && y < COMPOSE_H ? s_count : -1;
 }
 
 static void held(void *context) {
   s_hold = NULL;
-  if (over_compose()) compose_options(s_chat);
+  int row = touched_row();
+  if (row < 0) return;
+  if (!s_held_id && row == s_count) compose_options(s_chat);
+  else if (row < s_count && s_rows[row].id == s_held_id) open_row(row, true);
 }
 
 static void observe_touch(const TouchEvent *event, void *context) {
   if (event->type == TouchEvent_Touchdown) {
     cancel_hold();
     s_start = GPoint(event->x, event->y);
-    if (!event->non_navigational && over_compose())
+    int row = touched_row();
+    if (!event->non_navigational && row >= 0) {
+      s_held_id = row == s_count ? 0 : s_rows[row].id;
       s_hold = app_timer_register(550, held, NULL);
+    }
   } else if (event->type == TouchEvent_Liftoff ||
              abs(event->x - s_start.x) > 8 || abs(event->y - s_start.y) > 8) {
     cancel_hold();
@@ -440,6 +472,14 @@ static void changed(MenuLayer *menu, MenuIndex index, MenuIndex old, void *data)
   }
 }
 
+void thread_follow(const char *chat) {
+  if (!s_menu || strcmp(chat, s_chat)) return;
+  cancel_settle();
+  s_follow = true;
+  s_free_scroll = false;
+  s_navigate(s_chat, 0, false);
+}
+
 void thread_failed(void) {
   if (!s_menu) return;
   s_failed = true;
@@ -503,7 +543,7 @@ void thread_update(void) {
   if (s_pending_open) {
     uint32_t id = s_pending_open;
     s_pending_open = 0;
-    open_by_id(id);
+    open_by_id(id, s_pending_quote);
   }
 }
 

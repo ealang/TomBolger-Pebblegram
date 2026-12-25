@@ -4,9 +4,10 @@
 #include <string.h>
 
 #ifndef LAB_SIMULATOR
-#if defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO)
+#ifdef LIVE_MIC
 #include "voice.h"
-#define LIVE_MIC
+#include "quote.h"
+#include "thread.h"
 static bool s_text;
 #else
 static DictationSession *s_session;
@@ -70,7 +71,15 @@ static void send(void *context) {
 }
 
 #ifdef LIVE_MIC
-static void layout(void *context) { voice_layout(); }
+static void layout(void *context) {
+  voice_layout();
+  quote_layout();
+}
+
+static void reviewed(bool submit, const char *error) {
+  if (submit) send(NULL);
+  else release(error ? error : "");
+}
 
 static void event(VoiceEvent kind, const char *text, void *context) {
   switch (kind) {
@@ -103,6 +112,12 @@ static bool begin(const char *chat, uint32_t reply) {
   return true;
 }
 
+#ifdef LIVE_MIC
+void compose_quote(const char *chat, const PgMessage *message, GFont font) {
+  if (begin(chat, message->id)) quote_open(chat, message, font, reviewed);
+}
+#endif
+
 static void selected(const char *text) {
   if (!text) { release(""); return; }
   strcpy(s_quick, text); // Keep the exact selection across outbox retries.
@@ -131,6 +146,9 @@ static bool delivery(DictionaryIterator *out, bool ok) {
   if (!cmd || (strcmp(cmd->value->cstring, "voice_send") &&
                strcmp(cmd->value->cstring, "send_message") && strcmp(cmd->value->cstring, "quick_reply")))
     return false;
+#ifdef LIVE_MIC
+  if (ok && s_reply && !strcmp(cmd->value->cstring, "voice_send")) thread_follow(s_chat);
+#endif
   s_chat[0] = 0;
   if (!ok) status("Send unconfirmed");
   return true;
@@ -179,6 +197,7 @@ void compose_deinit(void) {
 #ifdef LIVE_MIC
   unobstructed_area_service_unsubscribe();
   voice_deinit();
+  quote_close();
 #else
   if (s_session) dictation_session_destroy(s_session);
 #endif

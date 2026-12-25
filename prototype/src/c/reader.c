@@ -10,12 +10,21 @@ static char s_chat[24];
 static uint32_t s_id, s_used, s_total;
 static int s_tries;
 
-static void closed(void *context) {
+static LongTextLayer *s_target;
+
+void reader_detach(void) {
+  s_target = NULL;
   if (s_timer) app_timer_cancel(s_timer);
   s_timer = NULL;
 }
 
+static void closed(void *context) { reader_detach(); }
+
 static void show_error(const char *message) {
+  if (s_target) {
+    long_text_layer_set_text(s_target, message);
+    return;
+  }
   if (!long_text_window_set_text(message)) {
     // If the old document filled the heap, release it before retrying.
     long_text_window_close();
@@ -64,7 +73,7 @@ bool reader_receive(DictionaryIterator *in) {
     show_error("Message changed. Go back and reopen it.");
     return true;
   }
-  if (!long_text_window_append(body)) {
+  if (!(s_target ? long_text_layer_append(s_target, body) : long_text_window_append(body))) {
     show_error("Could not display the entire message.");
     return true;
   }
@@ -83,6 +92,12 @@ void reader_open(const char *chat, const PgMessage *message, GFont font) {
     long_text_window_open("Could not open message.", NULL, NULL, NULL);
     return;
   }
+  reader_fetch(chat, message, NULL);
+}
+
+void reader_fetch(const char *chat, const PgMessage *message, LongTextLayer *target) {
+  reader_detach();
+  s_target = target;
   strcpy(s_chat, chat);
   s_id = message->id;
   s_used = strlen(message->text);

@@ -17,4 +17,6 @@ bool long_text_layer_set_text(LongTextLayer *reader, const char *text);
 bool long_text_layer_set_font(LongTextLayer *reader, GFont font);
 // Borrowed, for native callbacks, button configuration and scroll position.
 ScrollLayer *long_text_layer_get_scroll_layer(LongTextLayer *reader);
+// Change the visible height without rewrapping the document.
+void long_text_layer_set_height(LongTextLayer *reader, int height);
 void long_text_layer_destroy(LongTextLayer *reader);

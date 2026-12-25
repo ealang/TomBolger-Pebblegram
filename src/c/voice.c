@@ -93,7 +93,7 @@ static void prv_finish(VoiceEvent event, const char *error) {
   s_cold_start = false;
   prv_cancel_timer(&s_deadline);
   prv_stop_mic();
-  voice_window_close();
+  if (s_dismissal != VoiceNoWindow) voice_window_close();
 
   VoiceHandler handler = s_handler;
   s_handler = NULL;
@@ -126,7 +126,7 @@ static void prv_end(bool cancel) {
   prv_stop_mic();
   // Only Select reveals the result. On Back, keep the current view until
   // cleanup is acknowledged so the host can exit without flashing review.
-  if (!cancel) {
+  if (!cancel && s_dismissal != VoiceNoWindow) {
     if (s_has_parent && s_dismissal == VoiceDismissOnStop) voice_window_close();
     else voice_window_finalizing();
   }
@@ -217,7 +217,7 @@ bool voice_record_with_policy(VoiceDismissal policy, VoiceHandler handler, void 
   WatchInfoVersion v = watch_info_get_firmware_version();
   if (v.major < 4 || (v.major == 4 && (v.minor < 44 || (v.minor == 44 && v.patch < 3)))) {
     prv_error("This needs watch firmware 4.44.3 or newer.");
-  } else if (!voice_window_open()) {
+  } else if (policy != VoiceNoWindow && !voice_window_open()) {
     prv_error("Could not open recorder.");
   } else if (!(s_deadline = app_timer_register(MAX_SESSION_MS, prv_timeout, NULL))) {
     prv_error("Could not start recording timer.");
@@ -270,7 +270,7 @@ bool voice_inbox(DictionaryIterator *iter) {
   if (!strcmp(kind, "started")) {
     if (s_serial == 1) s_handler(VoiceStarted, NULL, s_context);
   } else if (!strcmp(kind, "text") && text) {
-    if (s_state == Recording) voice_window_append(text);
+    if (s_state == Recording && s_dismissal != VoiceNoWindow) voice_window_append(text);
     s_handler(VoiceText, text, s_context);
   } else if (!strcmp(kind, "completed") && (s_state == Finishing || s_state == Cancelling)) {
     prv_finish(s_state == Cancelling ? VoiceCancelled : VoiceCompleted, NULL);
