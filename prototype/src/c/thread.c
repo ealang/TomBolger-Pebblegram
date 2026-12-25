@@ -592,6 +592,7 @@ static void load(Window *window) {
   s_menu = menu_layer_create(GRect(0, HEADER_H, b.size.w, b.size.h - HEADER_H));
   menu_layer_set_center_focused(s_menu, PBL_IF_ROUND_ELSE(true, false));
   menu_layer_set_normal_colors(s_menu, BG, GColorBlack);
+  menu_layer_set_highlight_colors(s_menu, BG, GColorBlack);
   s_reloading = true;
   menu_layer_set_callbacks(s_menu, NULL, (MenuLayerCallbacks){
     .get_num_rows = rows, .get_cell_height = height, .draw_row = draw,
