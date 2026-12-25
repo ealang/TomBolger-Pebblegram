@@ -115,8 +115,9 @@ test('updates are coalesced, edits replace text, reconnect rebinds, old requests
 test('Lab phone entry: no traffic before login, local settings, watch refresh and logout', async () => {
   const entry = require.resolve('../prototype/src/pkjs/index');
   const local = createRequire(entry), client = makeClient();
-  const keys = local('../../package.json').pebble.messageKeys;
+  const keys = require('../package.json').pebble.messageKeys;
   const packets = [], handlers = {};
+  const storage = new Map([['clay-settings', JSON.stringify({TextSize:'2',Signature:'test'})]]);
   let active = false, url, qr;
   const auth = {
     authState: () => ({hasSession:active}), getClient:async () => {active=true; return client;},
@@ -124,10 +125,11 @@ test('Lab phone entry: no traffic before login, local settings, watch refresh an
   };
   vm.runInNewContext(fs.readFileSync(entry,'utf8'), {
     require: name => name.endsWith('/auth') ? auth :
-      name.endsWith('/voice_draft') ? {init() {}} :
+      name.endsWith('/voice_draft') ? {init() {},enabled:()=>false,applySettings() {}} :
       name === 'lab_login' ? fs.readFileSync('src/pkjs/config.html','utf8') :
       name === 'message_keys' ? {} : local(name),
     setTimeout, clearTimeout,
+    localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},
     Pebble:{addEventListener:(k,cb)=>{handlers[k]=cb;}, openURL: u=>{url=u;},
       sendAppMessage(p,ack) {
         for (const key of Object.keys(p)) assert.ok(keys.includes(key));
@@ -145,6 +147,26 @@ test('Lab phone entry: no traffic before login, local settings, watch refresh an
   handlers.webviewclosed({response:encodeURIComponent('{"mode":"pgjs","loginMethod":"qr"}')});
   await settle();
   assert.equal(packets.at(-1).Count,2);
+  assert.equal(packets.find(p=>p.Type==='reset').TextSize,2);
+  handlers.showConfiguration();
+  const html = decodeURIComponent(url);
+  const fields = {};
+  const document = {getElementById(id) {
+    return fields[id] ||= {value:'', addEventListener(name,fn){ this[name]=fn; }};
+  }};
+  vm.runInNewContext(html.split('<script>')[1].split('</script>')[0],{document});
+  assert.equal(fields.textSize.value,'2');
+  for (const size of [0,1,2,3]) {
+    fields.textSize.value = String(size);
+    fields.save.click();
+    handlers.webviewclosed({response:document.location.split('#')[1]});
+    assert.equal(packets.at(-1).Type,'settings');
+    assert.equal(packets.at(-1).TextSize,size);
+    const prefs = JSON.parse(storage.get('clay-settings'));
+    assert.equal(prefs.TextSize,size);
+    assert.equal(prefs.Signature,'test');
+  }
+  assert.equal(client.calls.length,1);
   handlers.appmessage({payload:{Command:'sync_view',ChatId:chat,SyncView:7}});
   await settle();
   assert.equal(packets.at(-1).Count,9);

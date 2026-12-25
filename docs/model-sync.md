@@ -14,6 +14,12 @@ consumes the draft once, appends the configured signature if it fits, and
 does not retry an ambiguous Telegram send. Check the conversation before
 resending if the header says **Send unconfirmed**.
 
+**Message text size** in the phone settings controls bubbles and the full
+reader (Gothic 14, 18, 24 or 28; default 18). The phone keeps the original
+Clay setting, sends it on Save and includes it in the first list reset.
+Changing size reflows open messages without a Telegram fetch. Titles,
+timestamps, conversation list and dictation UI keep their existing fonts.
+
 ## When Pebblegram requests data
 
 - Start with up to 20 main-folder dialogs. Back to the list uses the

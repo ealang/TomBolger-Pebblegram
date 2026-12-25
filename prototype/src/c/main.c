@@ -105,6 +105,12 @@ static void receive(DictionaryIterator *in, void *context) {
   if (!s_menu || compose_receive(in) || media_receive(in) || reader_receive(in)) return;
   Tuple *type = dict_find(in, MESSAGE_KEY_Type);
   if (!type || type->type != TUPLE_CSTRING) return;
+#ifndef LAB_SIMULATOR
+  Tuple *size = dict_find(in, MESSAGE_KEY_TextSize);
+  if (size && (size->type == TUPLE_INT || size->type == TUPLE_UINT))
+    thread_set_text_size(size->value->uint8);
+  if (!strcmp(type->value->cstring, "settings")) return;
+#endif
   if (!strcmp(type->value->cstring, "login")) {
     // A logout must also clear the watch's recent, account-specific previews.
     while (window_stack_get_top_window() && window_stack_get_top_window() != s_window)

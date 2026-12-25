@@ -153,6 +153,46 @@ fail:
   return NULL;
 }
 
+static void resize(LongTextLayer *r, int total) {
+  GRect frame = layer_get_frame(r->canvas);
+  if (frame.size.h != total) {
+    frame.size.h = total;
+    layer_set_frame(r->canvas, frame);
+    GSize size = scroll_layer_get_content_size(r->scroll);
+    scroll_layer_set_content_size(r->scroll, GSize(size.w, total));
+  }
+  layer_mark_dirty(r->canvas);
+}
+
+bool long_text_layer_set_font(LongTextLayer *r, GFont font) {
+  if (!r || !font) return false;
+  if (font == r->font) return true;
+  int top = -scroll_layer_get_content_offset(r->scroll).y;
+  int anchor = 0;
+  for (int i = 0; i < r->count && r->blocks[i].top <= top; ++i)
+    anchor = r->blocks[i].offset;
+
+  // Build a replacement index against the same text; don't copy the body
+  // or interrupt an incremental transfer.
+  LongTextLayer next = *r;
+  next.font = font;
+  next.blocks = NULL;
+  next.count = 0;
+  int total;
+  if (!index_text(&next, &total)) {
+    free(next.blocks);
+    return false;
+  }
+  free(r->blocks);
+  *r = next;
+  resize(r, total);
+  int y = 0;
+  for (int i = 0; i < r->count && r->blocks[i].offset <= anchor; ++i)
+    y = r->blocks[i].top - r->inset;
+  scroll_layer_set_content_offset(r->scroll, GPoint(0, -y), false);
+  return true;
+}
+
 bool long_text_layer_append(LongTextLayer *r, const char *fragment) {
   if (!r || !fragment) return false;
   size_t n = strlen(fragment);
@@ -170,14 +210,7 @@ bool long_text_layer_append(LongTextLayer *r, const char *fragment) {
     return false;
   }
   r->bytes += n;
-  GRect frame = layer_get_frame(r->canvas);
-  if (frame.size.h != total) {
-    frame.size.h = total;
-    layer_set_frame(r->canvas, frame);
-    GSize size = scroll_layer_get_content_size(r->scroll);
-    scroll_layer_set_content_size(r->scroll, GSize(size.w, total));
-  }
-  layer_mark_dirty(r->canvas);
+  resize(r, total);
   return true;
 }
 

@@ -5,6 +5,7 @@
 
 static Window *s_window;
 static LongTextLayer *s_reader;
+static GFont s_font;
 static TextLayer *s_error;
 static AppTimer *s_timer;
 static char s_prefix[sizeof(((PgMessage *)0)->text)], s_chat[24];
@@ -83,8 +84,7 @@ static void load(Window *window) {
     return;
   }
   GRect bounds = layer_get_bounds(window_get_root_layer(window));
-  s_reader = long_text_layer_create(window, bounds, fonts_get_system_font(FONT_KEY_GOTHIC_18),
-                                    s_prefix, 2);
+  s_reader = long_text_layer_create(window, bounds, s_font, s_prefix, 2);
   if (!s_reader) {
     show_error("Could not open message.");
     return;
@@ -102,7 +102,12 @@ static void unload(Window *window) {
   s_reader = NULL;
 }
 
-void reader_open(const char *chat, const PgMessage *message) {
+void reader_set_font(GFont font) {
+  if (s_reader && !s_error) long_text_layer_set_font(s_reader, font);
+}
+
+void reader_open(const char *chat, const PgMessage *message, GFont font) {
+  s_font = font;
   if (!s_window) {
     s_window = window_create();
     if (!s_window) return;

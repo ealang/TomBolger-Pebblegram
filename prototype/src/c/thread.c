@@ -22,6 +22,27 @@ static AppTimer *s_settle;
 static bool s_preview, s_failed;
 static uint32_t s_pending_open;
 static Bubble s_rows[9];
+static uint8_t s_text_size = 1;
+
+static GFont message_font(void) {
+  static const char *const keys[] = {
+    FONT_KEY_GOTHIC_14, FONT_KEY_GOTHIC_18, FONT_KEY_GOTHIC_24, FONT_KEY_GOTHIC_28
+  };
+  return fonts_get_system_font(keys[s_text_size]);
+}
+
+void thread_set_text_size(uint8_t size) {
+  if (size > 3 || size == s_text_size) return;
+  s_text_size = size;
+  // Recent previews cache dimensions, not just strings. Invalidate those
+  // dimensions; the active thread reuses the usual anchored update path.
+  recent_clear();
+  reader_set_font(message_font());
+  if (s_menu) {
+    s_changed = true;
+    thread_update();
+  }
+}
 
 void thread_redraw(void) {
   if (!s_menu) return;
@@ -144,7 +165,9 @@ static void make_bubble(Bubble *b, const PgMessage *m, int width) {
   time_t timestamp = m->time;
   strftime(b->stamp, sizeof(b->stamp), "%H:%M", localtime(&timestamp));
   strcpy(b->name, s_group && !(m->flags & PG_OUTGOING) ? m->sender : "");
-  int limit = width <= 144 ? 44 : 80;
+  // Keep a readable number of lines even at the largest size.
+  static const uint8_t limits[][2] = {{60,104}, {44,80}, {32,54}, {24,40}};
+  int limit = limits[s_text_size][width > 144];
   int n = strlen(m->text);
   if (n > limit) n = limit;
   while (n && (m->text[n] & 0xc0) == 0x80) n--;
@@ -152,13 +175,14 @@ static void make_bubble(Bubble *b, const PgMessage *m, int width) {
   strcpy(b->preview + n, (uint32_t)n < m->text_bytes ? "..." : "");
   int inner = width - 2 * SIDE - 28;
   GSize text = graphics_text_layout_get_content_size(b->preview,
-      fonts_get_system_font(FONT_KEY_GOTHIC_18), GRect(0, 0, inner, 400),
+      message_font(), GRect(0, 0, inner, 400),
       GTextOverflowModeWordWrap, GTextAlignmentLeft);
   int w = text.w < 57 ? 57 : text.w;
   if (b->image[0] && w < 72) w = 72;
   if (b->name[0] && w < 84) w = 84;
   b->width = (w < inner ? w : inner) + 14;
-  b->height = text.h + (b->image[0] ? 50 : 0) + (b->name[0] ? 15 : 0) + 26;
+  int max_text = (width <= 144 ? 90 : 116) - (b->image[0] ? 46 : 0);
+  b->height = (text.h < max_text ? text.h : max_text) + (b->image[0] ? 50 : 0) + (b->name[0] ? 15 : 0) + 26;
 }
 
 static void header(Layer *layer, GContext *ctx) {
@@ -220,7 +244,7 @@ static void draw(GContext *ctx, const Layer *cell, MenuIndex *index, void *data)
     }
     y += 50;
   }
-  graphics_draw_text(ctx, b->preview, fonts_get_system_font(FONT_KEY_GOTHIC_18),
+  graphics_draw_text(ctx, b->preview, message_font(),
       GRect(x + 7, y, b->width - 14, b->height - y - 10),
       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
   GColor meta = PBL_IF_COLOR_ELSE(out ? GColorIslamicGreen : GColorDarkGray, GColorBlack);
@@ -244,7 +268,7 @@ static void open_by_id(uint32_t id) {
   for (int i = 0; i < s_model->thread.count; i++) {
     PgMessage *m = &s_model->messages[i];
     if (m->id == id) {
-      reader_open(s_chat, m);
+      reader_open(s_chat, m, message_font());
       return;
     }
   }

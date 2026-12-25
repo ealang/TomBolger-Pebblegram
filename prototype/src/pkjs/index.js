@@ -15,6 +15,11 @@ function saved() {
   catch (_) { return {}; }
 }
 
+// Use the original Clay values (0–3); older installs stored them as strings.
+function textSize(value) {
+  return /^[0-3]$/.test(String(value)) ? Number(value) : 1;
+}
+
 function status(text) { radio({Type:'status', Text:text}); }
 
 function sendMessage(chat, text, reply) {
@@ -42,7 +47,11 @@ function thumbnail(token, mono) {
 }
 
 var feed, view, retry, prompt, signingIn;
-var sync = require('./sync/sync').create(model, radio, function() {
+var sync = require('./sync/sync').create(model, function(packet, ack, nack) {
+  // Piggyback on list initialization/recovery rather than adding a startup RTT.
+  if (packet.Type === 'reset' && !packet.SyncView) packet.TextSize = textSize(saved().TextSize);
+  radio(packet, ack, nack);
+}, function() {
   clearTimeout(retry);
   retry = setTimeout(function() {
     if (feed) navigate(Object.assign({}, view, {Command:'sync_start'}));
@@ -118,10 +127,12 @@ Pebble.addEventListener('showConfiguration', function() {
   var fields = {apiId:s.apiId, hasApiHash:s.hasApiHash ? '1' : '0',
     phone:s.phone, hasSession:s.hasSession ? '1' : '0', authStage:s.authStage};
   if (s.hasSession) {
-    var signature = saved().Signature;
+    var prefs = saved();
+    var signature = prefs.Signature;
+    fields.textSize = textSize(prefs.TextSize);
     fields.signature = typeof signature === 'string' ? signature : '[voice dictated]';
     fields.hasKey = voice.enabled();
-    fields.photos = saved().ShowPhotos !== false;
+    fields.photos = prefs.ShowPhotos !== false;
     fields.model = localStorage.getItem('pebblegram.voice.openaiModel') || '';
   }
   var html = login.replace('var query = params();', function() {
@@ -149,10 +160,12 @@ Pebble.addEventListener('webviewclosed', function(e) {
   if (auth.authState().hasSession) {
     if (typeof data.Signature === 'string') {
       var prefs = saved();
+      if (data.TextSize !== undefined) prefs.TextSize = textSize(data.TextSize);
       prefs.Signature = data.Signature;
       prefs.ShowPhotos = data.ShowPhotos !== false;
       localStorage.setItem('clay-settings', JSON.stringify(prefs));
       voice.applySettings(data);
+      radio({Type:'settings', TextSize:textSize(prefs.TextSize)});
     }
     return;
   }
