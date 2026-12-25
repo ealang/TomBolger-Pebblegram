@@ -1,6 +1,7 @@
 #include "compose.h"
 #ifdef LIVE_MIC
 #include "quote.h"
+#include "reader.h"
 #include "long_text_window.h"
 #include "list.h"
 #include "voice.h"
@@ -96,7 +97,13 @@ static void select_click(ClickRecognizerRef recognizer, void *context) {
   voice_stop();
 }
 
+static void back_click(ClickRecognizerRef recognizer, void *context) {
+  quote_detach();
+  reader_resume();
+}
+
 static void clicks(void *context) {
+  window_single_click_subscribe(BUTTON_ID_BACK, back_click);
   window_single_click_subscribe(BUTTON_ID_SELECT, select_click);
 }
 

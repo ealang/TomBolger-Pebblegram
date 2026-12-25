@@ -43,8 +43,27 @@ static void held(ClickRecognizerRef recognizer, void *context) {
   reply(NULL);
 }
 
+static void back_click(ClickRecognizerRef recognizer, void *context) {
+  long_text_window_close();
+}
+
 static void clicks(void *context) {
+  // The window still overrides Back after the dictation controls are removed.
+  window_single_click_subscribe(BUTTON_ID_BACK, back_click);
   window_long_click_subscribe(BUTTON_ID_SELECT, 550, held, NULL);
+}
+
+// Reuse the same document, including any loaded photo and current offset.
+void reader_resume(void) {
+  LongTextLayer *reader = long_text_window_get_layer();
+  ScrollLayer *scroll = long_text_layer_get_scroll_layer(reader);
+  Layer *layer = scroll_layer_get_layer(scroll);
+  GRect frame = layer_get_frame(layer);
+  frame.origin.y = 0;
+  layer_set_frame(layer, frame);
+  long_text_layer_set_height(reader, layer_get_bounds(window_get_root_layer(s_reader)).size.h);
+  scroll_layer_set_callbacks(scroll, (ScrollLayerCallbacks){.click_config_provider = clicks});
+  scroll_layer_set_click_config_onto_window(scroll, s_reader);
 }
 
 // Only a fresh stationary press qualifies. Once a drag starts, pausing
@@ -148,9 +167,7 @@ void reader_open(const char *chat, const PgMessage *message, GFont font, bool qu
   s_tries = 0;
 #ifdef LIVE_MIC
   s_reader = window_stack_get_top_window();
-  ScrollLayer *scroll = long_text_layer_get_scroll_layer(long_text_window_get_layer());
-  scroll_layer_set_callbacks(scroll, (ScrollLayerCallbacks){.click_config_provider = clicks});
-  scroll_layer_set_click_config_onto_window(scroll, s_reader);
+  reader_resume();
 #endif
   request(NULL);
   if (message->image[0]) photo_open(message);
