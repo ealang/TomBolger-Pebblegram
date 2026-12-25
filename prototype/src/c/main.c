@@ -114,8 +114,8 @@ static void receive(DictionaryIterator *in, void *context) {
   if (!type || type->type != TUPLE_CSTRING) return;
 #ifndef LAB_SIMULATOR
   if (dict_find(in, MESSAGE_KEY_BubbleSize)) {
-    thread_set_fonts(setting(in, MESSAGE_KEY_BubbleSize, 1), setting(in, MESSAGE_KEY_BubbleBold, 1),
-                     setting(in, MESSAGE_KEY_TextSize, 2), setting(in, MESSAGE_KEY_TextBold, 0));
+    thread_set_fonts(setting(in, MESSAGE_KEY_BubbleSize, 1), setting(in, MESSAGE_KEY_BubbleBold, 0),
+                     setting(in, MESSAGE_KEY_TextSize, 2), setting(in, MESSAGE_KEY_TextBold, 1));
   }
   if (!strcmp(type->value->cstring, "settings")) return;
 #endif

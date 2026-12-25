@@ -151,8 +151,8 @@ test('Lab phone entry: no traffic before login, local settings, watch refresh an
   assert.equal(reset.QuickReplies,'');
   assert.equal(reset.TextSize,3);
   assert.equal(reset.BubbleSize,1);
-  assert.equal(reset.BubbleBold,1);
-  assert.equal(reset.TextBold,0);
+  assert.equal(reset.BubbleBold,0);
+  assert.equal(reset.TextBold,1);
   handlers.showConfiguration();
   const html = decodeURIComponent(url);
   const fields = {};
@@ -161,8 +161,8 @@ test('Lab phone entry: no traffic before login, local settings, watch refresh an
   }};
   vm.runInNewContext(html.split('<script>')[1].split('</script>')[0],{document});
   assert.equal(fields.textSize.value,'3');
-  assert.equal(fields.bubbleBold.checked,true);
-  assert.equal(fields.textBold.checked,false);
+  assert.equal(fields.bubbleBold.checked,false);
+  assert.equal(fields.textBold.checked,true);
   assert.equal(fields.bubbleSize.value,'1');
   assert.equal(fields.quickReplies.value,'');
   fields.quickReplies.focus = () => {};
@@ -205,11 +205,11 @@ test('Lab phone entry: no traffic before login, local settings, watch refresh an
   handlers.webviewclosed({response:document.location.split('#')[1]});
   assert.equal(packets.at(-1).QuickReplies,'');
   assert.equal(JSON.parse(storage.get('clay-settings')).QuickReplies,'');
-  storage.set('clay-settings',JSON.stringify({TextBold:'1',BubbleBold:0}));
+  storage.set('clay-settings',JSON.stringify({TextBold:'0',BubbleBold:1}));
   handlers.showConfiguration();
   vm.runInNewContext(decodeURIComponent(url).split('<script>')[1].split('</script>')[0],{document});
-  assert.equal(fields.bubbleBold.checked,false);
-  assert.equal(fields.textBold.checked,true);
+  assert.equal(fields.bubbleBold.checked,true);
+  assert.equal(fields.textBold.checked,false);
   storage.set('clay-settings','{}');
   handlers.showConfiguration();
   vm.runInNewContext(decodeURIComponent(url).split('<script>')[1].split('</script>')[0],{document});

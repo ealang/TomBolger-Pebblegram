@@ -15,8 +15,8 @@ does not retry an ambiguous Telegram send. Check the conversation before
 resending if the header says **Send unconfirmed**.
 
 Chat bubbles and full messages have independent size and bold settings
-(Gothic 14, 18, 24 or 28). Bubbles default to Medium Bold (18); the reader
-defaults to Large Regular (24). Saved preferences take precedence. The phone
+(Gothic 14, 18, 24 or 28). Bubbles default to Medium Regular (18); the reader
+defaults to Large Bold (24). Saved preferences take precedence. The phone
 sends them on Save and the first list reset. Changing the font reflows open
 messages without a Telegram fetch. Titles,
 timestamps, conversation list and dictation UI keep their existing fonts.

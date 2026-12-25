@@ -26,7 +26,7 @@ static bool s_pending_quote;
 static Bubble s_rows[9];
 static uint8_t s_bubble_size = 1, s_reader_size = 2;
 
-static bool s_bubble_bold = true, s_reader_bold;
+static bool s_bubble_bold, s_reader_bold = true;
 
 static GFont message_font(uint8_t size, bool bold) {
   static const char *const regular[] = {
