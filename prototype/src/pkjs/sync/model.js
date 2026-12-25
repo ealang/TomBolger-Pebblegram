@@ -48,14 +48,19 @@ function chatRow(chat) {
   };
 }
 
-function messageRow(chatId, m) {
+function messageRow(chatId, m, history) {
+  // Resolve from this chat's loaded page, not just its nine visible rows.
+  // Recompute on projection so edits and eviction need no extra fetch or cache.
+  var original = m.replyTo && (m.replyPeer == null || m.replyPeer === chatId) && history[m.replyTo];
+  var quote = m.replyText || (original && original.text) || '';
   var body = textRange(m.text, 459, 0);
   return {
     ChatId: chatId, MessageId: m.id, Sender: clip(m.sender, 35),
     Text: body.text, SyncBytes: body.bytes, SyncTime: number(m.time || 0),
     SyncFlags: (m.outgoing ? 16 : 0) | (m.read ? 32 : 0) | (m.edited ? 64 : 0),
     Reactions: clip(m.reactions, 63), ReplyTo: number(m.replyTo || 0),
-    ReplySender: clip(m.replySender, 35), ReplyText: clip(m.replyText, 95),
+    ReplySender: clip(m.replySender || (original && original.sender) || '', 35),
+    ReplyText: clip(quote.replace(/\s+/g, ' ').trim(), 95),
     ForwardSender: clip(m.forwardSender, 35), ForwardText: clip(m.forwardText, 95),
     ImageToken: m.image ? key(m.image) : '',
     ImageWidth: number(m.width || 0), ImageHeight: number(m.height || 0)
@@ -154,7 +159,7 @@ function create() {
     if (through) while (end && rows[end - 1].id > through) end--;
     var start = Math.max(0, end - 9);
     return {
-      rows: rows.slice(start, end).map(function(m) { return messageRow(id, m); }),
+      rows: rows.slice(start, end).map(function(m) { return messageRow(id, m, history[id]); }),
       older: start > 0 || !!(chats[id] && chats[id].hasOlder),
       newer: end < rows.length || !!(chats[id] && chats[id].hasNewer)
     };

@@ -6,7 +6,7 @@ entry point are in `prototype/src`; the root build adds the shared voice,
 authentication and image code from `src`. The old monolithic app and JS
 entry point are not built. The login/settings form is bundled locally.
 
-Select **Voice message** at the bottom of a chat, or hold a message to
+Select **Reply** at the bottom of a chat, or hold a message to
 dictate a quoted reply. Time 2 and Round 2 stream transcription; other
 targets use native dictation. The watch snapshots chat and message IDs
 before recording and authorizes delivery only after completion. The phone
@@ -45,6 +45,9 @@ timestamps, conversation list and dictation UI keep their existing fonts.
   during an RPC are applied after the snapshot. This is not Telegram's full
   difference protocol: a silently lost final event may still require manual
   refresh. There is no periodic history poll.
+- Reply bubbles use the quoted excerpt supplied by Telegram or the original
+  message already in the same chat's loaded page. Missing context shows a
+  **Reply** label; no extra history requests are made.
 - A long message starts with its watch prefix. On opening it, the watch
   requests the remaining bytes from the phone's loaded message in chunks
   of up to 1 KiB. This triggers no extra Telegram download.

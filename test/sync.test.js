@@ -137,6 +137,7 @@ test('simulated phone to C: burst, edits, navigation, uncertain delivery and rec
   drain();
   check('model.thread.count == 9 && model.messages[8].text_bytes == 2000');
   check('strlen(model.messages[8].text) == 456 && model.messages[8].reply_to == 24');
+  check('!strcmp(model.messages[8].reply_sender, "Ada") && !strcmp(model.messages[8].reply_text, "Message 24")');
   check('model.messages[8].flags == PG_EDITED && !strcmp(model.messages[8].image,"i:3")');
   receive({...edit, Text:'x'.repeat(460)}, 'PG_RESYNC');
   check('model.messages[8].text_bytes == 2000 && strlen(model.messages[8].text) == 456');

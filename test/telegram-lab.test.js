@@ -523,3 +523,32 @@ test('cached tails survive switching peers; client replacement discards them', a
   assert.equal(model.window(chat).rows.at(-1).MessageId,210);
   feed.close();
 });
+
+test('quote preview uses the loaded page, follows edits, and never fetches the parent', async t => {
+  const {client,model,incoming,open} = await live(t);
+  // 183 is in the 12-row phone tail, outside the watch's nine rows.
+  client.rows.at(-1).replyTo = {replyToMsgId:183};
+  const initial = await open(chat,0,true);
+  const row = initial.rows.at(-1);
+  assert.equal(row.ReplySender,'Mia');
+  assert.equal(row.ReplyText,'Body 60');
+  const calls = client.calls.length;
+  incoming(211,{out:true,replyTo:{replyToMsgId:210}});
+  incoming(212,{replyTo:{replyToMsgId:211}});
+  await flush();
+  const last = () => model.window(chat).rows.at(-1);
+  assert.equal(last().ReplySender,'You');
+  assert.equal(last().ReplyText,'Body 211');
+  client.listener()({className:'UpdateEditChannelMessage',message:{
+    id:211,peerId:client.peer,out:true,date:1211,message:'  New\n\ntext   here',editDate:1299}});
+  await flush();
+  assert.equal(last().ReplyText,'New text here');
+  incoming(213,{replyTo:{replyToMsgId:5}});
+  incoming(214,{replyTo:{replyToMsgId:211, replyToPeerId:{channelId:44}}});
+  incoming(215,{replyTo:{replyToMsgId:211,quoteText:'selected\nwords'}});
+  await flush();
+  const rows = model.window(chat).rows.slice(-3);
+  assert.deepEqual(rows.map(m => [m.ReplyTo,m.ReplySender,m.ReplyText]),
+    [[5,'',''],[211,'',''],[211,'You','selected words']]);
+  assert.equal(client.calls.length,calls);
+});

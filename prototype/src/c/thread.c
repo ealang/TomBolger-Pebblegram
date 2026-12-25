@@ -164,9 +164,36 @@ static void draw_bubble(GContext *ctx, GRect r, bool outgoing, bool tail, bool s
 #endif
 }
 
+static int quote_height(const Bubble *b) {
+  return b->quote_text[0] ? 36 : b->quote_name[0] ? 20 : 0;
+}
+
+static void draw_quote(GContext *ctx, const Bubble *b, int x, int y, bool out) {
+  int width = b->width - 14, height = quote_height(b) - 3;
+#ifdef PBL_COLOR
+  GColor accent = out ? GColorIslamicGreen : GColorCobaltBlue;
+  graphics_context_set_fill_color(ctx, out ? GColorWhite : GColorCeleste);
+  graphics_fill_rect(ctx, GRect(x, y, width, height), 4, GCornersAll);
+#else
+  GColor accent = GColorBlack;
+#endif
+  graphics_context_set_fill_color(ctx, accent);
+  graphics_fill_rect(ctx, GRect(x, y, 3, height), 1, GCornersLeft);
+  graphics_context_set_text_color(ctx, accent);
+  graphics_draw_text(ctx, b->quote_name, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
+      GRect(x + 7, y - 1, width - 9, 16), GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+  if (b->quote_text[0]) {
+    graphics_context_set_text_color(ctx, GColorBlack);
+    graphics_draw_text(ctx, b->quote_text, fonts_get_system_font(FONT_KEY_GOTHIC_14),
+        GRect(x + 7, y + 14, width - 9, 17), GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+  }
+}
+
 static void make_bubble(Bubble *b, const PgMessage *m, int width) {
   b->id = m->id;
   strcpy(b->image, m->image);
+  strcpy(b->quote_name, m->reply_to ? (m->reply_sender[0] ? m->reply_sender : "Reply") : "");
+  strcpy(b->quote_text, m->reply_to ? m->reply_text : "");
   b->flags = m->flags;
   time_t timestamp = m->time;
   strftime(b->stamp, sizeof(b->stamp), "%H:%M", localtime(&timestamp));
@@ -186,9 +213,17 @@ static void make_bubble(Bubble *b, const PgMessage *m, int width) {
   int w = text.w < 57 ? 57 : text.w;
   if (b->image[0] && w < 72) w = 72;
   if (b->name[0] && w < 84) w = 84;
+  if (b->quote_text[0]) w = inner;
   b->width = (w < inner ? w : inner) + 14;
   int max_text = (width <= 144 ? 90 : 116) - (b->image[0] ? 46 : 0);
-  b->height = (text.h < max_text ? text.h : max_text) + (b->image[0] ? 50 : 0) + (b->name[0] ? 15 : 0) + 26;
+  int extras = quote_height(b) + (b->image[0] ? 50 : 0) + (b->name[0] ? 15 : 0);
+  if (b->quote_name[0]) {
+    // Leave space for the quote and timestamp on smaller menus. Keep
+    // at least one body line even in a photo reply with a sender name.
+    int room = layer_get_bounds(menu_layer_get_layer(s_menu)).size.h - extras - 32;
+    if (max_text > room) max_text = room < 30 ? 30 : room;
+  }
+  b->height = (text.h < max_text ? text.h : max_text) + extras + 26;
 }
 
 static void header(Layer *layer, GContext *ctx) {
@@ -237,6 +272,10 @@ static void draw(GContext *ctx, const Layer *cell, MenuIndex *index, void *data)
     graphics_draw_text(ctx, b->name, fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD),
         GRect(x + 7, y, b->width - 14, 17), GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
     y += 15;
+  }
+  if (b->quote_name[0]) {
+    draw_quote(ctx, b, x + 7, y + 3, out);
+    y += quote_height(b);
   }
   graphics_context_set_text_color(ctx, GColorBlack);
   if (b->image[0]) {

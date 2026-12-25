@@ -51,14 +51,16 @@ function dialog(d, order) {
 }
 
 function message(m, chat) {
-  var media = m.media || {};
+  var media = m.media || {}, reply = m.replyTo || {};
   var photo = media.photo || (media.document && media.document.thumbs && media.document);
   if (media.spoiler || media.ttlSeconds || !photo || !photo.id) photo = null;
   return {
     id: m.id, sender: m.out ? 'You' : name(m.sender) || (chat.group ? '' : chat.title),
     image:photo ? 'p:' + photo.id : '', source:photo ? m : null,
     text: text(m), time: seconds(m.date), outgoing: !!m.out, edited: !!m.editDate,
-    read: !!m.out && m.id <= chat.readMax, replyTo: m.replyTo && m.replyTo.replyToMsgId || 0
+    read: !!m.out && m.id <= chat.readMax, replyTo: reply.replyToMsgId || 0,
+    replyPeer: reply.replyToPeerId ? peerId(reply.replyToPeerId) : chat.id,
+    replyText: reply.quoteText || ''
   };
 }
 
