@@ -279,8 +279,9 @@ static void open_by_id(uint32_t id) {
   }
 }
 
-static void quote(MenuLayer *menu, MenuIndex *index, void *data) {
+static void hold_row(MenuLayer *menu, MenuIndex *index, void *data) {
   if (index->row < s_count) compose_start(s_chat, s_rows[index->row].id);
+  else if (index->row == s_count && can_compose()) compose_options(s_chat);
 }
 
 static void open_message(MenuLayer *menu, MenuIndex *index, void *data) {
@@ -320,7 +321,7 @@ static void cancel_settle(void) {
   s_settle = NULL;
 }
 
-#if defined(PBL_PLATFORM_EMERY) && defined(_PBL_API_EXISTS_touch_service_subscribe)
+#ifdef _PBL_API_EXISTS_touch_service_subscribe
 // Plain menus scroll freely on touch. Unlike the round, center-focused
 // carousel, a pan does not fire selection_changed. Observe the system pan
 // without replacing native touch handling, including its inertial scrolling.
@@ -346,18 +347,47 @@ static void settled(void *context) {
   }
 }
 
+// Native menu touch handles taps and pans, but not Select-long. Arm only
+// over the actual compose row, which need not be the selected row.
+static AppTimer *s_hold;
+static GPoint s_start;
+
+static void cancel_hold(void) {
+  if (s_hold) app_timer_cancel(s_hold);
+  s_hold = NULL;
+}
+
+static bool over_compose(void) {
+  if (!s_menu || !can_compose() || window_stack_get_top_window() != s_window) return false;
+  int y = s_start.y - HEADER_H + scroll_y() - row_top(s_count);
+  return s_start.y >= HEADER_H && y >= 0 && y < COMPOSE_H;
+}
+
+static void held(void *context) {
+  s_hold = NULL;
+  if (over_compose()) compose_options(s_chat);
+}
+
 static void observe_touch(const TouchEvent *event, void *context) {
-  static int start;
+  if (event->type == TouchEvent_Touchdown) {
+    cancel_hold();
+    s_start = GPoint(event->x, event->y);
+    if (!event->non_navigational && over_compose())
+      s_hold = app_timer_register(550, held, NULL);
+  } else if (event->type == TouchEvent_Liftoff ||
+             abs(event->x - s_start.x) > 8 || abs(event->y - s_start.y) > 8) {
+    cancel_hold();
+  }
+  if (PBL_IF_ROUND_ELSE(true, false)) return;
   static bool down, dragging;
   if (event->type == TouchEvent_Touchdown) {
     down = !event->non_navigational && window_stack_get_top_window() == s_window && s_count;
     dragging = false;
-    start = event->y;
     return;
   }
   if (!down || !s_menu || !s_count || window_stack_get_top_window() != s_window) return;
   if (event->type == TouchEvent_PositionUpdate && !dragging &&
-      (event->y > start + 8 || event->y < start - 8)) {
+      abs(event->y - s_start.y) > 8) {
     dragging = true;
     cancel_settle();
     s_free_scroll = true;
@@ -490,7 +520,7 @@ static void load(Window *window) {
   s_reloading = true;
   menu_layer_set_callbacks(s_menu, NULL, (MenuLayerCallbacks){
     .get_num_rows = rows, .get_cell_height = height, .draw_row = draw,
-    .select_click = open_message, .select_long_click = quote, .selection_changed = changed,
+    .select_click = open_message, .select_long_click = hold_row, .selection_changed = changed,
   });
   menu_layer_set_click_config_onto_window(s_menu, window);
   layer_add_child(root, menu_layer_get_layer(s_menu));
@@ -499,7 +529,7 @@ static void load(Window *window) {
         PBL_IF_ROUND_ELSE(MenuRowAlignCenter, MenuRowAlignBottom), false);
   }
   s_reloading = false;
-#if defined(PBL_PLATFORM_EMERY) && defined(_PBL_API_EXISTS_touch_service_subscribe)
+#ifdef _PBL_API_EXISTS_touch_service_subscribe
   touch_service_subscribe(observe_touch, NULL);
 #endif
 }
@@ -511,7 +541,8 @@ static void unload(Window *window) {
   s_read = NULL;
   s_seen = 0;
 #endif
-#if defined(PBL_PLATFORM_EMERY) && defined(_PBL_API_EXISTS_touch_service_subscribe)
+#ifdef _PBL_API_EXISTS_touch_service_subscribe
+  cancel_hold();
   touch_service_unsubscribe();
 #endif
   menu_layer_destroy(s_menu);

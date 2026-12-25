@@ -176,7 +176,10 @@
         <option value="2" selected>Large</option>
         <option value="3">Extra large</option>
       </select>
-      <label for="signature">Message signature</label>
+      <label for="quickReplies">Quick replies</label>
+      <textarea id="quickReplies" rows="4"></textarea>
+      <div class="hint">One per line, up to 12 replies of 80 UTF-8 bytes each. Hold Voice message to choose one. Selecting sends it immediately without a signature.</div>
+      <label for="signature">Voice message signature</label>
       <input id="signature" type="text" placeholder="Leave empty to disable">
       <label for="voiceKey">OpenAI API key for live dictation</label>
       <input id="voiceKey" type="password" autocomplete="off">
@@ -277,6 +280,7 @@
       document.getElementById('photos').checked = query.photos !== false;
       document.getElementById('bubbleSize').value = String(query.BubbleSize);
       document.getElementById('textSize').value = String(query.TextSize);
+      document.getElementById('quickReplies').value = query.QuickReplies || '';
       document.getElementById('signature').value = query.signature || '';
       document.getElementById('voiceKey').placeholder = query.hasKey ? 'Saved' : 'Not set';
       document.getElementById('model').value = query.model || '';
@@ -350,6 +354,16 @@
         data.ShowPhotos = document.getElementById('photos').checked;
         data.BubbleSize = Number(document.getElementById('bubbleSize').value);
         data.TextSize = Number(document.getElementById('textSize').value);
+        var box = document.getElementById('quickReplies');
+        var lines = box.value.split(/\r?\n/).map(function(line) { return line.trim(); }).filter(Boolean);
+        if (lines.length > 12 || lines.some(function(line) {
+          return /\x00/.test(line) || encodeURIComponent(line).replace(/%../g, 'x').length > 80;
+        })) {
+          statusLine.textContent = 'Use at most 12 quick replies, each up to 80 UTF-8 bytes.';
+          box.focus();
+          return;
+        }
+        data.QuickReplies = lines.join('\n');
         data.Signature = document.getElementById('signature').value;
         data.OpenAiKey = document.getElementById('voiceKey').value;
         data.OpenAiModel = document.getElementById('model').value;

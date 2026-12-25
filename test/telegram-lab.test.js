@@ -148,6 +148,7 @@ test('Lab phone entry: no traffic before login, local settings, watch refresh an
   await settle();
   assert.equal(packets.at(-1).Count,2);
   const reset = packets.find(p=>p.Type==='reset');
+  assert.equal(reset.QuickReplies,'');
   assert.equal(reset.TextSize,3);
   assert.equal(reset.BubbleSize,1);
   handlers.showConfiguration();
@@ -159,6 +160,16 @@ test('Lab phone entry: no traffic before login, local settings, watch refresh an
   vm.runInNewContext(html.split('<script>')[1].split('</script>')[0],{document});
   assert.equal(fields.textSize.value,'3');
   assert.equal(fields.bubbleSize.value,'1');
+  assert.equal(fields.quickReplies.value,'');
+  fields.quickReplies.focus = () => {};
+  for (const invalid of ['a\n'.repeat(13), '🌍'.repeat(21), 'a'.repeat(81)]) {
+    fields.quickReplies.value = invalid;
+    fields.save.click();
+    assert.equal(document.location,undefined);
+    assert.match(fields.status.textContent,/80 UTF-8 bytes/);
+  }
+  const replies = 'Hello\n' + '🌍'.repeat(20) + '\n</script>';
+  fields.quickReplies.value = '  Hello  \r\n  \n' + '🌍'.repeat(20) + '\n</script>  ';
   for (const size of [0,1,2,3]) {
     fields.bubbleSize.value = String(3-size);
     fields.textSize.value = String(size);
@@ -171,7 +182,17 @@ test('Lab phone entry: no traffic before login, local settings, watch refresh an
     assert.equal(prefs.TextSize,size);
     assert.equal(prefs.BubbleSize,3-size);
     assert.equal(prefs.Signature,'test');
+    assert.equal(prefs.QuickReplies,replies);
+    assert.equal(packets.at(-1).QuickReplies,replies);
   }
+  handlers.showConfiguration();
+  vm.runInNewContext(decodeURIComponent(url).split('<script>')[1].split('</script>')[0],{document});
+  assert.equal(fields.quickReplies.value,replies);
+  fields.quickReplies.value = '';
+  fields.save.click();
+  handlers.webviewclosed({response:document.location.split('#')[1]});
+  assert.equal(packets.at(-1).QuickReplies,'');
+  assert.equal(JSON.parse(storage.get('clay-settings')).QuickReplies,'');
   storage.set('clay-settings','{}');
   handlers.showConfiguration();
   vm.runInNewContext(decodeURIComponent(url).split('<script>')[1].split('</script>')[0],{document});
@@ -184,6 +205,16 @@ test('Lab phone entry: no traffic before login, local settings, watch refresh an
   handlers.appmessage({payload:{Command:'get_text',ChatId:chat,MessageId:210,Index:0}});
   assert.equal(packets.at(-1).Text,'Body 69');
   assert.equal(client.calls.length,2);
+  const sent = [];
+  client.sendMessage = async (peer, opts) => { sent.push([peer,opts]); };
+  handlers.appmessage({payload:{Command:'quick_reply',ChatId:chat,Text:'Hello',ReplyTo:210}});
+  await settle();
+  handlers.appmessage({payload:{Command:'send_message',ChatId:chat,Text:'Hi',ReplyTo:210}});
+  await settle();
+  assert.deepEqual(sent, [
+    [client.peer,{message:'Hello',parseMode:false}],
+    [client.peer,{message:'Hi [voice dictated]',parseMode:false,replyTo:210}]
+  ]);
   handlers.webviewclosed({response:'{"mode":"pgjs","resetSession":true}'});
   assert.equal(client.listener(),undefined);
   assert.equal(packets.at(-1).Type,'login');

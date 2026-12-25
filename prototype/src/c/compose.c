@@ -1,4 +1,5 @@
 #include "compose.h"
+#include "quick_replies.h"
 #include "message_keys.auto.h"
 #include <string.h>
 
@@ -15,6 +16,7 @@ static char s_body[400];
 // Navigation, new arrivals and list reordering must not retarget a draft.
 static char s_chat[24], s_status[48];
 static uint32_t s_reply;
+static char s_quick[QUICK_REPLY_BYTES + 1];
 static int s_tries;
 static AppTimer *s_retry, *s_hide;
 static void (*s_redraw)(void);
@@ -50,12 +52,17 @@ static void send(void *context) {
     release("Not sent");
     return;
   }
+  if (s_quick[0]) {
+    dict_write_cstring(out, MESSAGE_KEY_Command, "quick_reply");
+    dict_write_cstring(out, MESSAGE_KEY_Text, s_quick);
+  } else {
 #ifdef LIVE_MIC
-  dict_write_cstring(out, MESSAGE_KEY_Command, "voice_send");
+    dict_write_cstring(out, MESSAGE_KEY_Command, "voice_send");
 #else
-  dict_write_cstring(out, MESSAGE_KEY_Command, "send_message");
-  dict_write_cstring(out, MESSAGE_KEY_Text, s_body);
+    dict_write_cstring(out, MESSAGE_KEY_Command, "send_message");
+    dict_write_cstring(out, MESSAGE_KEY_Text, s_body);
 #endif
+  }
   dict_write_cstring(out, MESSAGE_KEY_ChatId, s_chat);
   dict_write_uint32(out, MESSAGE_KEY_ReplyTo, s_reply);
   if (app_message_outbox_send() != APP_MSG_OK) release("Not sent");
@@ -86,12 +93,29 @@ static void dictation(DictationSession *session, DictationSessionStatus result, 
 }
 #endif
 
-void compose_start(const char *chat, uint32_t reply) {
-  if (s_chat[0]) { status("Voice busy"); return; }
+static bool begin(const char *chat, uint32_t reply) {
+  if (s_chat[0]) { status("Busy"); return false; }
+  s_quick[0] = 0;
   strcpy(s_chat, chat);
   s_reply = reply;
   s_tries = 0;
   status("");
+  return true;
+}
+
+static void selected(const char *text) {
+  if (!text) { release(""); return; }
+  strcpy(s_quick, text); // Keep the exact selection across outbox retries.
+  send(NULL);
+}
+
+void compose_options(const char *chat) {
+  if (!quick_replies_available()) { compose_start(chat, 0); return; }
+  if (begin(chat, 0) && !quick_replies_open(selected)) release("Menu unavailable");
+}
+
+void compose_start(const char *chat, uint32_t reply) {
+  if (!begin(chat, reply)) return;
 #ifdef LIVE_MIC
   s_text = false;
   if (!voice_record_with_policy(VoiceDismissOnStop, event, NULL)) release("Recorder busy");
@@ -104,7 +128,8 @@ void compose_start(const char *chat, uint32_t reply) {
 
 static bool delivery(DictionaryIterator *out, bool ok) {
   Tuple *cmd = dict_find(out, MESSAGE_KEY_Command);
-  if (!cmd || (strcmp(cmd->value->cstring, "voice_send") && strcmp(cmd->value->cstring, "send_message")))
+  if (!cmd || (strcmp(cmd->value->cstring, "voice_send") &&
+               strcmp(cmd->value->cstring, "send_message") && strcmp(cmd->value->cstring, "quick_reply")))
     return false;
   s_chat[0] = 0;
   if (!ok) status("Send unconfirmed");
@@ -129,6 +154,8 @@ bool compose_receive(DictionaryIterator *in) {
 #ifdef LIVE_MIC
   if (voice_inbox(in)) return true;
 #endif
+  Tuple *replies = dict_find(in, MESSAGE_KEY_QuickReplies);
+  if (replies && replies->type == TUPLE_CSTRING) quick_replies_set(replies->value->cstring);
   Tuple *type = dict_find(in, MESSAGE_KEY_Type);
   if (!type || type->type != TUPLE_CSTRING || strcmp(type->value->cstring, "status")) return false;
   Tuple *text = dict_find(in, MESSAGE_KEY_Text);
@@ -146,6 +173,7 @@ void compose_init(void (*redraw)(void)) {
 }
 
 void compose_deinit(void) {
+  quick_replies_set(NULL);
   if (s_hide) app_timer_cancel(s_hide);
   if (s_retry) app_timer_cancel(s_retry);
 #ifdef LIVE_MIC
@@ -158,6 +186,7 @@ void compose_deinit(void) {
 #else
 void compose_init(void (*redraw)(void)) {}
 void compose_start(const char *chat, uint32_t reply) {}
+void compose_options(const char *chat) {}
 bool compose_receive(DictionaryIterator *in) { return false; }
 bool compose_failed(DictionaryIterator *out, AppMessageResult result) { return false; }
 const char *compose_status(void) { return NULL; }

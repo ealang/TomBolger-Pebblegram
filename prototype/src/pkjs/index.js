@@ -16,19 +16,20 @@ function saved() {
 }
 
 // Preserve the old shared size for full messages. Bubbles start at Medium.
-function textSizes(prefs) {
+function watchSettings(prefs) {
   function size(value, fallback) {
     return /^[0-3]$/.test(String(value)) ? Number(value) : fallback;
   }
-  return {BubbleSize:size(prefs.BubbleSize, 1), TextSize:size(prefs.TextSize, 2)};
+  return {BubbleSize:size(prefs.BubbleSize, 1), TextSize:size(prefs.TextSize, 2),
+    QuickReplies:typeof prefs.QuickReplies === 'string' ? prefs.QuickReplies : ''};
 }
 
 function status(text) { radio({Type:'status', Text:text}); }
 
-function sendMessage(chat, text, reply) {
+function sendMessage(chat, text, reply, quick) {
   if (!text || !text.trim() || text.length > 4096) return status('Not sent');
   var account = feed;
-  account.send(chat, settings.signedMessage(text.trim(), saved()), reply).then(function() {
+  account.send(chat, quick ? text.trim() : settings.signedMessage(text.trim(), saved()), reply).then(function() {
     if (account === feed) status('Sent');
   }, function() {
     if (account === feed) status('Send unconfirmed');
@@ -52,7 +53,7 @@ function thumbnail(token, mono) {
 var feed, view, retry, prompt, signingIn;
 var sync = require('./sync/sync').create(model, function(packet, ack, nack) {
   // Piggyback on list initialization/recovery rather than adding a startup RTT.
-  if (packet.Type === 'reset' && !packet.SyncView) Object.assign(packet, textSizes(saved()));
+  if (packet.Type === 'reset' && !packet.SyncView) Object.assign(packet, watchSettings(saved()));
   radio(packet, ack, nack);
 }, function() {
   clearTimeout(retry);
@@ -132,7 +133,7 @@ Pebble.addEventListener('showConfiguration', function() {
   if (s.hasSession) {
     var prefs = saved();
     var signature = prefs.Signature;
-    Object.assign(fields, textSizes(prefs));
+    Object.assign(fields, watchSettings(prefs));
     fields.signature = typeof signature === 'string' ? signature : '[voice dictated]';
     fields.hasKey = voice.enabled();
     fields.photos = prefs.ShowPhotos !== false;
@@ -163,13 +164,13 @@ Pebble.addEventListener('webviewclosed', function(e) {
   if (auth.authState().hasSession) {
     if (typeof data.Signature === 'string') {
       var prefs = saved();
-      var sizes = textSizes(Object.assign({}, prefs, data));
-      Object.assign(prefs, sizes);
+      var options = watchSettings(Object.assign({}, prefs, data));
+      Object.assign(prefs, options);
       prefs.Signature = data.Signature;
       prefs.ShowPhotos = data.ShowPhotos !== false;
       localStorage.setItem('clay-settings', JSON.stringify(prefs));
       voice.applySettings(data);
-      radio(Object.assign({Type:'settings'}, sizes));
+      radio(Object.assign({Type:'settings'}, options));
     }
     return;
   }
@@ -196,6 +197,7 @@ Pebble.addEventListener('appmessage', function(e) {
     Index:field(p,'Index') || 0, SyncView:field(p,'SyncView') || 0};
   var reply = field(p,'ReplyTo') || 0;
   if (cmd === 'voice_send') voice.deliver(request.ChatId, reply, sendMessage, status);
+  else if (cmd === 'quick_reply') sendMessage(request.ChatId, field(p,'Text'), 0, true);
   else if (cmd === 'send_message') sendMessage(request.ChatId, field(p,'Text'), reply);
   else if (cmd === 'read') feed.read(request.ChatId, request.MessageId);
   else if (cmd === 'image') thumbnail(field(p,'ImageToken'), !!field(p,'SyncFlags'));
