@@ -63,9 +63,12 @@ to check long reads and UTF-8 boundaries. The simulator resets on restart.
    pauses sending; the next request rebuilds both mirrors from scratch.
 5. `get_text` requests bytes starting at Index for a specific chat and message.
    The sender serializes each body response with normal sync. The watch copies
-   its existing prefix, requests the remainder in UTF-8 ranges and updates the
-   native ScrollLayer/TextLayer as each arrives. The lab reader allocates only
-   for the open message, up to 16 KiB. The simulator does not edit text in
+   the existing preview into LongTextLayer, requests the remainder in UTF-8
+   ranges and appends each range in place. The reader indexes two wrapped
+   lines per block, reflows only the last block plus incoming text, and draws
+   the visible blocks inside a native ScrollLayer. It allocates for the open
+   message only, up to 16 KiB and 30,000 layout pixels. The component source
+   matches Scroll Bench c7de71a. The simulator does not edit text in
    place; add a revision check before supporting live edits during a transfer.
 
 From the repository root, run `node --test test/*.test.js` with a C compiler. The simulator replays
