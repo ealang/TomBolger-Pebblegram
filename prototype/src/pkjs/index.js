@@ -15,9 +15,12 @@ function saved() {
   catch (_) { return {}; }
 }
 
-// Use the original Clay values (0–3); older installs stored them as strings.
-function textSize(value) {
-  return /^[0-3]$/.test(String(value)) ? Number(value) : 1;
+// Preserve the old shared size for full messages. Bubbles start at Medium.
+function textSizes(prefs) {
+  function size(value, fallback) {
+    return /^[0-3]$/.test(String(value)) ? Number(value) : fallback;
+  }
+  return {BubbleSize:size(prefs.BubbleSize, 1), TextSize:size(prefs.TextSize, 2)};
 }
 
 function status(text) { radio({Type:'status', Text:text}); }
@@ -49,7 +52,7 @@ function thumbnail(token, mono) {
 var feed, view, retry, prompt, signingIn;
 var sync = require('./sync/sync').create(model, function(packet, ack, nack) {
   // Piggyback on list initialization/recovery rather than adding a startup RTT.
-  if (packet.Type === 'reset' && !packet.SyncView) packet.TextSize = textSize(saved().TextSize);
+  if (packet.Type === 'reset' && !packet.SyncView) Object.assign(packet, textSizes(saved()));
   radio(packet, ack, nack);
 }, function() {
   clearTimeout(retry);
@@ -129,7 +132,7 @@ Pebble.addEventListener('showConfiguration', function() {
   if (s.hasSession) {
     var prefs = saved();
     var signature = prefs.Signature;
-    fields.textSize = textSize(prefs.TextSize);
+    Object.assign(fields, textSizes(prefs));
     fields.signature = typeof signature === 'string' ? signature : '[voice dictated]';
     fields.hasKey = voice.enabled();
     fields.photos = prefs.ShowPhotos !== false;
@@ -160,12 +163,13 @@ Pebble.addEventListener('webviewclosed', function(e) {
   if (auth.authState().hasSession) {
     if (typeof data.Signature === 'string') {
       var prefs = saved();
-      if (data.TextSize !== undefined) prefs.TextSize = textSize(data.TextSize);
+      var sizes = textSizes(Object.assign({}, prefs, data));
+      Object.assign(prefs, sizes);
       prefs.Signature = data.Signature;
       prefs.ShowPhotos = data.ShowPhotos !== false;
       localStorage.setItem('clay-settings', JSON.stringify(prefs));
       voice.applySettings(data);
-      radio({Type:'settings', TextSize:textSize(prefs.TextSize)});
+      radio(Object.assign({Type:'settings'}, sizes));
     }
     return;
   }

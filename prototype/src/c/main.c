@@ -106,9 +106,11 @@ static void receive(DictionaryIterator *in, void *context) {
   Tuple *type = dict_find(in, MESSAGE_KEY_Type);
   if (!type || type->type != TUPLE_CSTRING) return;
 #ifndef LAB_SIMULATOR
-  Tuple *size = dict_find(in, MESSAGE_KEY_TextSize);
-  if (size && (size->type == TUPLE_INT || size->type == TUPLE_UINT))
-    thread_set_text_size(size->value->uint8);
+  Tuple *bubbles = dict_find(in, MESSAGE_KEY_BubbleSize);
+  Tuple *reader = dict_find(in, MESSAGE_KEY_TextSize);
+  if (bubbles && (bubbles->type == TUPLE_UINT || bubbles->type == TUPLE_INT) &&
+      reader && (reader->type == TUPLE_UINT || reader->type == TUPLE_INT))
+    thread_set_text_sizes(bubbles->value->uint8, reader->value->uint8);
   if (!strcmp(type->value->cstring, "settings")) return;
 #endif
   if (!strcmp(type->value->cstring, "login")) {

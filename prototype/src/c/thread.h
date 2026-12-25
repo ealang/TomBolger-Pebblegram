@@ -7,4 +7,4 @@ void thread_update(void);
 void thread_destroy(void);
 void thread_failed(void);
 void thread_redraw(void);
-void thread_set_text_size(uint8_t size);
+void thread_set_text_sizes(uint8_t bubbles, uint8_t reader);

@@ -162,14 +162,20 @@
 
     <div id="voice" hidden>
       <label><input id="photos" type="checkbox" style="width:auto"> Show profile photos (on next launch)</label>
-      <label for="textSize">Message text size</label>
-      <select id="textSize">
+      <label for="bubbleSize">Chat bubble text size</label>
+      <select id="bubbleSize">
         <option value="0">Small</option>
         <option value="1" selected>Medium</option>
         <option value="2">Large</option>
         <option value="3">Extra large</option>
       </select>
-      <div class="hint">Applies to chat bubbles and the full message reader.</div>
+      <label for="textSize">Full message text size</label>
+      <select id="textSize">
+        <option value="0">Small</option>
+        <option value="1">Medium</option>
+        <option value="2" selected>Large</option>
+        <option value="3">Extra large</option>
+      </select>
       <label for="signature">Message signature</label>
       <input id="signature" type="text" placeholder="Leave empty to disable">
       <label for="voiceKey">OpenAI API key for live dictation</label>
@@ -269,7 +275,8 @@
     if (query.hasSession === '1') {
       document.getElementById('voice').hidden = false;
       document.getElementById('photos').checked = query.photos !== false;
-      document.getElementById('textSize').value = String(query.textSize);
+      document.getElementById('bubbleSize').value = String(query.BubbleSize);
+      document.getElementById('textSize').value = String(query.TextSize);
       document.getElementById('signature').value = query.signature || '';
       document.getElementById('voiceKey').placeholder = query.hasKey ? 'Saved' : 'Not set';
       document.getElementById('model').value = query.model || '';
@@ -341,6 +348,7 @@
       };
       if (query.hasSession === '1' && !resetSession) {
         data.ShowPhotos = document.getElementById('photos').checked;
+        data.BubbleSize = Number(document.getElementById('bubbleSize').value);
         data.TextSize = Number(document.getElementById('textSize').value);
         data.Signature = document.getElementById('signature').value;
         data.OpenAiKey = document.getElementById('voiceKey').value;

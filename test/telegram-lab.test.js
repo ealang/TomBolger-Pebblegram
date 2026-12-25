@@ -117,7 +117,7 @@ test('Lab phone entry: no traffic before login, local settings, watch refresh an
   const local = createRequire(entry), client = makeClient();
   const keys = require('../package.json').pebble.messageKeys;
   const packets = [], handlers = {};
-  const storage = new Map([['clay-settings', JSON.stringify({TextSize:'2',Signature:'test'})]]);
+  const storage = new Map([['clay-settings', JSON.stringify({TextSize:'3',Signature:'test'})]]);
   let active = false, url, qr;
   const auth = {
     authState: () => ({hasSession:active}), getClient:async () => {active=true; return client;},
@@ -147,7 +147,9 @@ test('Lab phone entry: no traffic before login, local settings, watch refresh an
   handlers.webviewclosed({response:encodeURIComponent('{"mode":"pgjs","loginMethod":"qr"}')});
   await settle();
   assert.equal(packets.at(-1).Count,2);
-  assert.equal(packets.find(p=>p.Type==='reset').TextSize,2);
+  const reset = packets.find(p=>p.Type==='reset');
+  assert.equal(reset.TextSize,3);
+  assert.equal(reset.BubbleSize,1);
   handlers.showConfiguration();
   const html = decodeURIComponent(url);
   const fields = {};
@@ -155,17 +157,26 @@ test('Lab phone entry: no traffic before login, local settings, watch refresh an
     return fields[id] ||= {value:'', addEventListener(name,fn){ this[name]=fn; }};
   }};
   vm.runInNewContext(html.split('<script>')[1].split('</script>')[0],{document});
-  assert.equal(fields.textSize.value,'2');
+  assert.equal(fields.textSize.value,'3');
+  assert.equal(fields.bubbleSize.value,'1');
   for (const size of [0,1,2,3]) {
+    fields.bubbleSize.value = String(3-size);
     fields.textSize.value = String(size);
     fields.save.click();
     handlers.webviewclosed({response:document.location.split('#')[1]});
     assert.equal(packets.at(-1).Type,'settings');
     assert.equal(packets.at(-1).TextSize,size);
+    assert.equal(packets.at(-1).BubbleSize,3-size);
     const prefs = JSON.parse(storage.get('clay-settings'));
     assert.equal(prefs.TextSize,size);
+    assert.equal(prefs.BubbleSize,3-size);
     assert.equal(prefs.Signature,'test');
   }
+  storage.set('clay-settings','{}');
+  handlers.showConfiguration();
+  vm.runInNewContext(decodeURIComponent(url).split('<script>')[1].split('</script>')[0],{document});
+  assert.equal(fields.bubbleSize.value,'1');
+  assert.equal(fields.textSize.value,'2');
   assert.equal(client.calls.length,1);
   handlers.appmessage({payload:{Command:'sync_view',ChatId:chat,SyncView:7}});
   await settle();

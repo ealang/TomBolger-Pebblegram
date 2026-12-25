@@ -14,9 +14,10 @@ consumes the draft once, appends the configured signature if it fits, and
 does not retry an ambiguous Telegram send. Check the conversation before
 resending if the header says **Send unconfirmed**.
 
-**Message text size** in the phone settings controls bubbles and the full
-reader (Gothic 14, 18, 24 or 28; default 18). The phone keeps the original
-Clay setting, sends it on Save and includes it in the first list reset.
+**Chat bubble text size** and **Full message text size** are independent
+(Gothic Bold 14, 18, 24 or 28). Bubbles default to Medium (18); the reader
+keeps the previous message size or defaults to Large (24), matching live
+dictation on Time 2. The phone sends both on Save and the first list reset.
 Changing size reflows open messages without a Telegram fetch. Titles,
 timestamps, conversation list and dictation UI keep their existing fonts.
 
