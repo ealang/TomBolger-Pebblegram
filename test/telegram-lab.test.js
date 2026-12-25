@@ -327,6 +327,42 @@ test('request avatars and thumbnails only on demand and omit spoilers and expiri
   feed.close();
 });
 
+test('adjacent GramJS 64-bit IDs keep distinct photo, avatar and peer keys', async () => {
+  // Native BigInt mocks do not reproduce the numeric coercion of GramJS longs.
+  const {BinaryReader} = require('telegram/extensions/BinaryReader');
+  function long(n) {
+    const buffer = Buffer.alloc(8);
+    buffer.writeBigInt64LE(n);
+    return new BinaryReader(buffer).readLong();
+  }
+  const ids = [5678901234567891234n,5678901234567891235n,5678901234567891236n];
+  const client = makeClient(), model = Model.create();
+  const getDialogs = client.getDialogs;
+  client.peer.channelId = long(9007199254740993n);
+  client.getDialogs = async opts => {
+    const rows = await getDialogs(opts);
+    rows.forEach((row, i) => { row.entity = {photo:{photoId:long(ids[i])}}; });
+    return rows;
+  };
+  const messages = client.rows.slice(-3);
+  messages.forEach((m,i) => {
+    m.media = {photo:{id:long(ids[i]),sizes:[{type:'s',w:80,h:60},{type:'m',w:320,h:240}]}};
+  });
+  client.downloadMedia = async (m, opts) => [m.id, opts.thumb];
+  const feed = Telegram.create(() => client, model, () => {}, assert.fail);
+  try {
+    feed.request({Command:'sync_start',ChatId:chat,MessageId:0});
+    await settle();
+    assert.deepEqual(model.list().rows.map(r => r.ImageToken),ids.slice(0,2).map(id => 'a:'+id));
+    const tokens = model.window(chat).rows.slice(-3).map(r => r.ImageToken);
+    assert.deepEqual(tokens, ids.map(id => 'p:'+id));
+    for (const [i,token] of tokens.entries()) {
+      assert.deepEqual(await feed.image(token), [messages[i].id,'s']);
+      assert.deepEqual(await feed.image(token,{width:200,height:150}), [messages[i].id,'m']);
+    }
+  } finally { feed.close(); }
+});
+
 test('phone thumbnails fit the watch inbox and use the correct PBI formats', () => {
   const image = require('../src/pkjs/pgjs/image');
   const raw = fs.readFileSync('resources/images/menu_icon.png');

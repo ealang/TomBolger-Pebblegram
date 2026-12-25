@@ -3,11 +3,13 @@
 var PAGE = 12;
 var WINDOW = 9;
 
+// GramJS longs coerce to lossy Numbers with '+'. Convert directly to text
+// so adjacent 64-bit IDs never share a lookup or cache key.
 function peerId(p) {
   if (!p) return '';
-  if (p.channelId != null) return 'c:' + p.channelId;
-  if (p.chatId != null) return 'g:' + p.chatId;
-  if (p.userId != null) return 'u:' + p.userId;
+  if (p.channelId != null) return 'c:' + String(p.channelId);
+  if (p.chatId != null) return 'g:' + String(p.chatId);
+  if (p.userId != null) return 'u:' + String(p.userId);
   return '';
 }
 
@@ -38,7 +40,7 @@ function dialog(d, order) {
   var read = Number(raw.readOutboxMaxId) || 0;
   return {
     id: id, peer: d.inputEntity, readMax: read, inboxMax:Number(raw.readInboxMaxId) || 0,
-    avatar: entity.photo && entity.photo.photoId ? 'a:' + entity.photo.photoId : '',
+    avatar: entity.photo && entity.photo.photoId ? 'a:' + String(entity.photo.photoId) : '',
     entity: entity,
     title: d.title || d.name || name(entity) || 'Telegram',
     preview: (sender ? sender + ': ' : '') + text(d.message),
@@ -66,7 +68,7 @@ function message(m, chat) {
   return {
     id: m.id, sender: m.out ? 'You' : name(m.sender) || (chat.group ? '' : chat.title),
     width:largest && largest.w, height:largest && largest.h,
-    image:photo ? 'p:' + photo.id : '', source:photo ? m : null,
+    image:photo ? 'p:' + String(photo.id) : '', source:photo ? m : null,
     text: text(m), time: seconds(m.date), outgoing: !!m.out, edited: !!m.editDate,
     read: !!m.out && m.id <= chat.readMax, replyTo: reply.replyToMsgId || 0,
     replyPeer: reply.replyToPeerId ? peerId(reply.replyToPeerId) : chat.id,
