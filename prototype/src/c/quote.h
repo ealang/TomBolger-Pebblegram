@@ -1,9 +1,10 @@
 #pragma once
-#include "pg_model.h"
+#include <pebble.h>
 
-typedef void (*QuoteDone)(bool submit, const char *error);
-// Add recording and review to the open message reader.
-void quote_open(GFont font, QuoteDone done);
+// Overlay the live banner on the open message reader.
+bool quote_open(void);
 bool quote_active(void);
 void quote_layout(void);
-void quote_detach(void);
+void quote_preview(const char *delta);
+void quote_close(void);   // Dismiss without interrupting voice completion.
+void quote_detach(void);  // Reader unloaded independently: cancel voice.

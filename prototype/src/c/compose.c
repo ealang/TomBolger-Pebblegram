@@ -76,17 +76,18 @@ static void layout(void *context) {
   quote_layout();
 }
 
-static void reviewed(bool submit, const char *error) {
-  if (submit) send(NULL);
-  else release(error ? error : "");
-}
-
 static void event(VoiceEvent kind, const char *text, void *context) {
   switch (kind) {
     case VoiceStarted: return;
-    case VoiceText: s_text = true; return;
+    case VoiceText:
+      if (*text) s_text = true;
+      quote_preview(text);
+      return;
     case VoiceCancelled: release(""); return;
-    case VoiceError: release(text ? text : "Voice failed"); return;
+    case VoiceError:
+      quote_close();
+      release(text ? text : "Voice failed");
+      return;
     case VoiceCompleted:
       if (s_text) send(NULL);
       else release("Nothing to send");
@@ -112,12 +113,6 @@ static bool begin(const char *chat, uint32_t reply) {
   return true;
 }
 
-#ifdef LIVE_MIC
-void compose_quote(const char *chat, uint32_t reply, GFont font) {
-  if (begin(chat, reply)) quote_open(font, reviewed);
-}
-#endif
-
 static void selected(const char *text) {
   if (!text) { release(""); return; }
   strcpy(s_quick, text); // Keep the exact selection across outbox retries.
@@ -133,7 +128,14 @@ void compose_start(const char *chat, uint32_t reply) {
   if (!begin(chat, reply)) return;
 #ifdef LIVE_MIC
   s_text = false;
-  if (!voice_record_with_policy(VoiceDismissOnStop, event, NULL)) release("Recorder busy");
+  if (reply && !quote_open()) {
+    release("Could not open reply");
+    return;
+  }
+  if (!voice_record_with_policy(reply ? VoiceNoWindow : VoiceDismissOnStop, event, NULL)) {
+    quote_close();
+    release("Recorder busy");
+  }
 #else
   if (!s_session) s_session = dictation_session_create(sizeof(s_body) - 1, dictation, NULL);
   if (!s_session || dictation_session_start(s_session) != DictationSessionStatusSuccess)

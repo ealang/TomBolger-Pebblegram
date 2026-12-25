@@ -15,10 +15,7 @@ static char s_chat[24];
 static uint32_t s_id, s_used, s_total;
 static int s_tries;
 
-static GFont s_font;
-
 void reader_set_font(GFont font) {
-  s_font = font;
   long_text_window_set_font(font);
 }
 
@@ -38,7 +35,7 @@ static void cancel_hold(void) {
 
 static void reply(void *context) {
   s_hold = NULL;
-  if (reading()) compose_quote(s_chat, s_id, s_font);
+  if (reading()) compose_start(s_chat, s_id);
 }
 
 static void held(ClickRecognizerRef recognizer, void *context) {
@@ -149,7 +146,6 @@ void reader_open(const char *chat, const PgMessage *message, GFont font, bool qu
   s_used = strlen(message->text);
   s_total = message->text_bytes;
   s_tries = 0;
-  s_font = font;
 #ifdef LIVE_MIC
   s_reader = window_stack_get_top_window();
   ScrollLayer *scroll = long_text_layer_get_scroll_layer(long_text_window_get_layer());
