@@ -5,3 +5,4 @@ typedef void (*Navigate)(const char *chat, uint32_t through, bool advance);
 void thread_open(PgModel *model, PgChat *chat, Navigate navigate);
 void thread_update(void);
 void thread_destroy(void);
+void thread_failed(void);

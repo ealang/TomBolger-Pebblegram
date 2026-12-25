@@ -1,12 +1,43 @@
 # Pebblegram model and sync prototype
 
 The phone owns conversation and message data. The watch holds a bounded copy for
-rendering. [Pebblegram Lab](../prototype) runs the list and conversations on this
-model with a simulated phone feed. Build with `cd prototype && pebble build`.
-The lab has a separate UUID, contains no Telegram or voice client, and does
-not replace the main app. Source paths below are relative to `prototype/`.
+rendering. [Pebblegram Lab](../prototype) uses GramJS on the phone, with
+the Telegram login code, QR and two-step flow from Pebblegram. Build with
+\`cd prototype && pebble build\`. Lab has its own UUID and settings; open
+Lab's gear in the Pebble app to sign in separately. The login page is bundled,
+not hosted. This version reads messages without sending, marking chats read,
+or downloading image bytes. It does not replace the main app.
 
-## Trying the lab
+## When Lab requests data
+
+- At launch after login, back to the list and manual refresh (hold Select
+  on a conversation), fetch up to 20 main-folder dialogs from Telegram.
+- Opening a conversation always fetches the newest 24 messages via the
+  dialog's input peer. The watch displays up to nine; cached bubbles never
+  suppress the request. Returning to live also refreshes the latest slice.
+- Scroll positions within a page stay on the watch. At history boundaries
+  the watch requests an overlapping window, usually moving four messages.
+  The phone serves it locally when possible; otherwise it requests up to
+  24 older or newer messages. The active slice retains at most nine extra
+  rows of overlap when moving forward.
+- Telegram notifications for new messages, edits, deletions and read-state
+  changes are coalesced for 400 ms. Refresh the dialog list and the affected
+  open thread (including its history bound if pinned). Unscoped changes and
+  reconnection also check the active window. Typing and presence do nothing.
+  There is no periodic Telegram history poll.
+- A long message starts with its watch prefix. On opening it, the watch
+  requests the remaining bytes from the phone's loaded message in chunks
+  of up to 1 KiB. This triggers no extra Telegram download.
+- After a transport failure the sender restarts synchronization. The watch's
+  five-second watchdog may also request a restart. A retry of the same pending
+  read uses the newest view number rather than discarding a slow reply.
+  A failed Telegram read shows an error; retry by reopening or refreshing.
+
+## Trying the simulator
+
+Use \`LAB_SIMULATOR=1 pebble build\` in \`prototype/\` for deterministic tests
+with no Telegram client. This replaces Lab only. Source paths below are
+relative to \`prototype/\`.
 
 Twenty synthetic conversations load progressively. Select opens a conversation;
 hold Select on the list to inject a burst of twelve. Every ten seconds another
@@ -29,7 +60,7 @@ keeps three peers by last visit in RAM (1,612 bytes on Time 2), not message
 bodies. Restarting the app clears it. A tap before refresh completes waits
 for the matching message ID in the fresh window.
 
-To check freshness, open a chat, return to the list, hold Select to inject
+In the simulator, to check freshness, open a chat, return to the list, hold Select to inject
 a burst and reopen it. The new tail should replace the old preview even
 with no overlapping message IDs. Also try scrolling back before closing:
 reopening should show the latest messages, not the old page.

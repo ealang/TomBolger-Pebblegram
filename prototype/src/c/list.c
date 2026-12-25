@@ -182,11 +182,58 @@ static int draw_badge(GContext *ctx, int right, int center_y, int count, GColor 
 }
 
 
+static char s_notice[120];
+static uint8_t *s_qr;
+static int s_modules;
+
+void list_notice(const char *message, int modules, const Tuple *qr) {
+  if (s_qr) free(s_qr);
+  s_qr = NULL;
+  snprintf(s_notice, sizeof(s_notice), "%s", message ? message : "");
+  if (modules < 21 || modules > 73 || !qr || qr->type != TUPLE_BYTE_ARRAY) return;
+  size_t bytes = (modules * modules + 7) / 8;
+  if (qr->length != bytes) return;
+  s_qr = malloc(bytes);
+  if (s_qr) {
+    memcpy(s_qr, qr->value->data, bytes);
+    s_modules = modules;
+  }
+}
+
+static void draw_notice(GContext *ctx, GRect bounds, bool ready) {
+  int w = bounds.size.w, h = bounds.size.h;
+  if (s_qr) {
+    int side = ROUND_UI ? w * 2 / 3 : PG_MIN(w, h);
+    int scale = side / (s_modules + 8);
+    int x = (w - s_modules * scale) / 2;
+    int y = (h - s_modules * scale - (ROUND_UI ? HEADER_H : 0)) / 2;
+    graphics_context_set_fill_color(ctx, GColorWhite);
+    graphics_fill_rect(ctx, bounds, 0, GCornerNone);
+    graphics_context_set_fill_color(ctx, GColorBlack);
+    for (int i = 0; i < s_modules * s_modules; i++) {
+      if (s_qr[i / 8] & (1 << (i % 8)))
+        graphics_fill_rect(ctx, GRect(x + i % s_modules * scale, y + i / s_modules * scale,
+            scale, scale), 0, GCornerNone);
+    }
+    return;
+  }
+  const char *message = s_notice[0] ? s_notice : ready ? "No chats" : "Connecting...";
+  int pad = ROUND_UI ? w / 7 : 6;
+  GFont font = font_bold18();
+  GRect box = GRect(pad, 0, w - pad * 2, h);
+  GSize size = graphics_text_layout_get_content_size(message, font, box,
+      GTextOverflowModeWordWrap, GTextAlignmentCenter);
+  box.origin.y = PG_MAX(0, (h - size.h - (ROUND_UI ? HEADER_H : 0)) / 2);
+  graphics_context_set_text_color(ctx, TG_TEXT);
+  graphics_draw_text(ctx, message, font, box, GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+}
+
 void draw_header(Layer *layer, GContext *ctx) {
   GRect b = layer_get_bounds(layer);
   graphics_context_set_fill_color(ctx, TG_HEADER);
   graphics_fill_rect(ctx, b, 0, GCornerNone);
-  const char *title = ROUND_UI ? "Gram Lab" : "Pebblegram Lab";
+  const char *title = !strncmp(s_notice, "Refresh failed", 14) ? "Offline" :
+                      ROUND_UI ? "Gram Lab" : "Pebblegram Lab";
   int x = ROUND_UI ? (b.size.w - text_width(title, font_bold18()) - 22) / 2 : 8;
   int y = ROUND_UI ? 10 : b.size.h / 2 - 12;
   draw_paper_plane(ctx, GPoint(x, y + 6), 4, GColorWhite, TG_HEADER);
@@ -208,10 +255,7 @@ void draw_row(GContext *ctx, const Layer *cell_layer, MenuIndex *cell_index, voi
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
 
   if (!model->list.count) {
-    graphics_context_set_text_color(ctx, TG_TEXT);
-    graphics_draw_text(ctx, model->list.ready ? "No chats" : "Connecting...", font_bold18(),
-                       GRect(0, bounds.size.h / 2 - 20, bounds.size.w, 24),
-                       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+    draw_notice(ctx, bounds, model->list.ready);
     return;
   }
   if (cell_index->row >= model->list.count) return;

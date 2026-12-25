@@ -1,6 +1,7 @@
 #include "list.h"
 #include "thread.h"
 #include "reader.h"
+#include "recent.h"
 #include "message_keys.auto.h"
 #include <string.h>
 
@@ -64,7 +65,8 @@ static void failed(DictionaryIterator *out, AppMessageResult result, void *ctx) 
   deadline(300);
 }
 
-// Only the lab sends this command. The mock data itself lives on the phone.
+#ifdef LAB_SIMULATOR
+// Only the simulator sends this command. The mock data itself lives on the phone.
 static void simulate(MenuIndex *index, int count) {
   if (!s_model.list.count) {
     deadline(1);
@@ -79,6 +81,8 @@ static void simulate(MenuIndex *index, int count) {
   app_message_outbox_send();
 }
 
+#endif
+
 static void select_row(MenuLayer *menu, MenuIndex *index, void *data) {
   if (index->row < s_model.list.count)
     thread_open(&s_model, &s_model.chats[index->row], navigate);
@@ -86,11 +90,54 @@ static void select_row(MenuLayer *menu, MenuIndex *index, void *data) {
 }
 
 static void burst(MenuLayer *menu, MenuIndex *index, void *data) {
+#ifdef LAB_SIMULATOR
   simulate(index, 12);
+#else
+  deadline(1);
+#endif
 }
 
 static void receive(DictionaryIterator *in, void *context) {
   if (!s_menu || reader_receive(in)) return;
+  Tuple *type = dict_find(in, MESSAGE_KEY_Type);
+  if (!type || type->type != TUPLE_CSTRING) return;
+  if (!strcmp(type->value->cstring, "login")) {
+    // A logout must also clear the watch's recent, account-specific previews.
+    while (window_stack_get_top_window() && window_stack_get_top_window() != s_window)
+      window_stack_pop(false);
+    deadline(0);
+    if (s_send) app_timer_cancel(s_send);
+    s_send = NULL;
+    s_target[0] = s_restore[0] = 0;
+    s_through = 0;
+    s_waiting = s_forward = false;
+    memset(&s_model, 0, sizeof(s_model));
+    recent_clear();
+    Tuple *text = dict_find(in, MESSAGE_KEY_Text);
+    Tuple *count = dict_find(in, MESSAGE_KEY_Count);
+    Tuple *qr = dict_find(in, MESSAGE_KEY_ImageData);
+    list_notice(text && text->type == TUPLE_CSTRING ? text->value->cstring : "",
+                count ? count->value->uint8 : 0, qr);
+    menu_layer_reload_data(s_menu);
+    layer_mark_dirty(menu_layer_get_layer(s_menu));
+    return;
+  }
+  if (!strcmp(type->value->cstring, "failed")) {
+    Tuple *view = dict_find(in, MESSAGE_KEY_SyncView);
+    Tuple *chat = dict_find(in, MESSAGE_KEY_ChatId);
+    if (chat && chat->type == TUPLE_CSTRING && !strcmp(chat->value->cstring, s_target)) {
+      if (s_target[0] && (!view || view->value->uint32 != s_model.view)) return;
+      deadline(0);
+      s_waiting = false;
+      if (s_target[0]) thread_failed();
+      else {
+        list_notice("Refresh failed. Select to retry.", 0, NULL);
+        layer_mark_dirty(s_header);
+        layer_mark_dirty(menu_layer_get_layer(s_menu));
+      }
+    }
+    return;
+  }
   int before = s_model.list.count;
   int row = menu_layer_get_selected_index(s_menu).row;
   char selected[sizeof(s_restore)] = "";
@@ -118,6 +165,8 @@ static void receive(DictionaryIterator *in, void *context) {
     return;
   }
   if (change != PG_LIST) return;
+  list_notice(NULL, 0, NULL);
+  layer_mark_dirty(s_header);
   if (!s_waiting) deadline(s_model.list.ready ? 0 : 5000);
   int count = s_model.list.count;
   if (before && !count && !s_restore[0]) strcpy(s_restore, selected);
@@ -160,6 +209,7 @@ static void load(Window *window) {
 
 static void unload(Window *window) {
   deadline(0);
+  list_notice(NULL, 0, NULL);
   menu_layer_destroy(s_menu);
   s_menu = NULL;
   layer_destroy(s_header);

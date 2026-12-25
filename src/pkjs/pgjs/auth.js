@@ -55,7 +55,7 @@ function missingCredentials(config, creds) {
   if (!config.apiId || !config.apiHash) {
     return 'Enter your Telegram API ID and API hash in Pebblegram settings.';
   }
-  if (creds.loginMethod !== 'qr' && !creds.phone) {
+  if (!creds.session && creds.loginMethod !== 'qr' && !creds.phone) {
     return 'Enter phone in settings.';
   }
   return '';

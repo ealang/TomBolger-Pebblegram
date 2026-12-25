@@ -16,7 +16,7 @@ static bool s_free_scroll;
 static AppTimer *s_settle;
 
 // A preview is display-only until the phone supplies the new active window.
-static bool s_preview;
+static bool s_preview, s_failed;
 static uint32_t s_pending_open;
 static Bubble s_rows[9];
 
@@ -119,7 +119,7 @@ static void header(Layer *layer, GContext *ctx) {
   graphics_fill_rect(ctx, r, 0, GCornerNone);
   graphics_context_set_text_color(ctx, GColorWhite);
   int pad = PBL_IF_ROUND_ELSE(66, 8);
-  graphics_draw_text(ctx, s_title, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
+  graphics_draw_text(ctx, s_failed ? "Offline" : s_title, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
       GRect(pad, PBL_IF_ROUND_ELSE(10, 3), r.size.w - 2 * pad, 23),
       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
   if (s_newer) {
@@ -134,7 +134,7 @@ static void draw(GContext *ctx, const Layer *cell, MenuIndex *index, void *data)
   graphics_fill_rect(ctx, r, 0, GCornerNone);
   if (index->row >= s_count) {
     graphics_context_set_text_color(ctx, GColorBlack);
-    graphics_draw_text(ctx, s_changed ? "Loading..." : "No messages", fonts_get_system_font(FONT_KEY_GOTHIC_18),
+    graphics_draw_text(ctx, s_failed ? "Back to retry" : s_changed ? "Loading..." : "No messages", fonts_get_system_font(FONT_KEY_GOTHIC_18),
         GRect(0, 28, r.size.w, 25), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
     return;
   }
@@ -293,12 +293,21 @@ static void changed(MenuLayer *menu, MenuIndex index, MenuIndex old, void *data)
   }
 }
 
+void thread_failed(void) {
+  if (!s_menu) return;
+  s_failed = true;
+  s_pending_open = 0;
+  layer_mark_dirty(s_header);
+  layer_mark_dirty(menu_layer_get_layer(s_menu));
+}
+
 void thread_update(void) {
   if (!s_menu || strcmp(s_chat, s_model->chat_id)) return;
   if (!s_model->thread.ready) {
     s_changed = true;
     return;
   }
+  s_failed = false;
   s_older = s_model->thread.older;
   s_newer = s_model->thread.newer;
   layer_mark_dirty(s_header);
@@ -390,6 +399,8 @@ void thread_open(PgModel *model, PgChat *chat, Navigate navigate) {
     s_window = window_create();
     window_set_window_handlers(s_window, (WindowHandlers){.load = load, .unload = unload});
   }
+  s_failed = false;
+  s_group = (chat->flags & PG_GROUP) != 0;
   s_model = model;
   s_navigate = navigate;
   strcpy(s_title, chat->title);

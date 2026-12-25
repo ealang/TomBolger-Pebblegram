@@ -72,6 +72,11 @@ function create() {
   var chats = Object.create(null);
   var history = Object.create(null);
 
+  function clear() {
+    chats = Object.create(null);
+    history = Object.create(null);
+  }
+
   function putChat(chat) {
     var id = key(chat.id);
     chats[id] = Object.assign({}, chat);
@@ -104,6 +109,16 @@ function create() {
     var index = history[id] || {};
     return Object.keys(index).map(function(k) { return index[k]; })
       .sort(function(a, b) { return a.id - b.id; });
+  }
+
+  // Replace a fetched history slice atomically. Dialog metadata (not a
+  // backfilled message) owns the list preview, ordering and unread count.
+  function replaceHistory(id, rows, older, newer) {
+    var next = Object.create(null);
+    rows.forEach(function(m) { next[messageId(m.id)] = m; });
+    history[id] = next;
+    chats[id].hasOlder = older;
+    chats[id].hasNewer = newer;
   }
 
   function removeMessage(id, mid) {
@@ -141,11 +156,11 @@ function create() {
     return {
       rows: rows.slice(start, end).map(function(m) { return messageRow(id, m); }),
       older: start > 0 || !!(chats[id] && chats[id].hasOlder),
-      newer: end < rows.length
+      newer: end < rows.length || !!(chats[id] && chats[id].hasNewer)
     };
   }
 
-  return {putChat: putChat, removeChat: removeChat, putMessage: putMessage,
+  return {clear:clear, replaceHistory: replaceHistory, putChat: putChat, removeChat: removeChat, putMessage: putMessage,
           removeMessage: removeMessage, list: list, window: window, text: text, advance: advance};
 }
 

@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const {createRequire} = require('node:module');
 
 function launch() {
-  const entry = require.resolve('../prototype/src/pkjs/index');
+  const entry = require.resolve('../prototype/src/pkjs/simulated');
   const local = createRequire(entry);
   const keys = local('../../package.json').pebble.messageKeys;
   const numbers = Object.fromEntries(keys.map((name, i) => [name, 10000 + i]));

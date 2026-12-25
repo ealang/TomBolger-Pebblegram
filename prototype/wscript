@@ -1,3 +1,13 @@
+import json
+import os
+from waflib.TaskGen import after_method, before_method, feature
+
+@feature('js')
+@after_method('process_js')
+@before_method('make_pbl_bundle')
+def omit_source_maps(task):
+    task.js = [n for n in getattr(task, 'js', []) if not n.name.endswith('.js.map')]
+
 top = '.'
 out = 'build'
 
@@ -12,15 +22,27 @@ def configure(ctx):
 
 def build(ctx):
     ctx.load('pebble_sdk')
+    simulation = os.environ.get('LAB_SIMULATOR') == '1'
     saved = ctx.env
     binaries = []
     for platform in saved.TARGET_PLATFORMS:
         ctx.env = ctx.all_envs[platform]
+        if simulation:
+            ctx.env.append_unique('DEFINES', 'LAB_SIMULATOR')
         ctx.set_group(platform)
         elf = ctx.env.BUILD_DIR + '/pebble-app.elf'
         ctx.pbl_build(source=ctx.path.ant_glob('src/c/*.c'), target=elf, bin_type='app')
         binaries.append({'platform': platform, 'app_elf': elf})
     ctx.env = saved
     ctx.set_group('bundle')
-    ctx.pbl_bundle(binaries=binaries, js=ctx.path.ant_glob('src/pkjs/**/*.js'),
-                   js_entry_file='src/pkjs/index.js')
+    js = ctx.path.ant_glob('src/pkjs/**/*.js')
+    if not simulation:
+        # Use the checked-in login page offline, not a remotely hosted form.
+        shared = ctx.path.parent.find_dir('src/pkjs')
+        page = shared.find_resource('config.html').read()
+        login = ctx.bldnode.make_node('js/lab_login.js')
+        login.parent.mkdir()
+        login.write('module.exports = ' + json.dumps(page) + ';')
+        js += [login] + shared.ant_glob('pgjs/auth.js pgjs/cache.js pgjs/gramjs.bundle.js pgjs/qr.js pgjs/vendor/qrcode.js')
+    ctx.pbl_bundle(binaries=binaries, js=js,
+                   js_entry_file='src/pkjs/simulated.js' if simulation else 'src/pkjs/index.js')

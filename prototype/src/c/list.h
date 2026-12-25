@@ -5,3 +5,4 @@
 
 void draw_header(Layer *layer, GContext *ctx);
 void draw_row(GContext *ctx, const Layer *cell, MenuIndex *index, void *data);
+void list_notice(const char *message, int modules, const Tuple *qr);

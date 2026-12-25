@@ -43,3 +43,8 @@ void recent_save(const char *chat, const PgWindow *window, const Bubble *rows) {
   r->count = window->count < RECENT_ROWS ? window->count : RECENT_ROWS;
   memcpy(r->rows, rows + window->count - r->count, r->count * sizeof(*rows));
 }
+
+void recent_clear(void) {
+  memset(s_recent, 0, sizeof(s_recent));
+  s_visit = 0;
+}

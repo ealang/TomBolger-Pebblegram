@@ -63,18 +63,19 @@ function create(model, send, onFailure) {
   var chat = '', view = 0, through = 0;
   var busy = false, connected = false;
 
-  var targetList, targetThread, body;
+  var targetList, targetThread, body, notice;
   function refresh() {
     targetList = targetThread = null;
     pump();
   }
 
   function pump() {
-    if (busy || !connected) return;
-    if (chat && !targetThread) targetThread = model.window(chat, through);
+    if (busy || (!connected && !notice)) return;
+    if (connected && chat && !targetThread) targetThread = model.window(chat, through);
     // One requested range, serialized with row traffic on the same outbox.
-    var edit = body;
-    body = null;
+    var edit = notice || body;
+    if (notice) notice = null;
+    else body = null;
     if (!edit && chat) edit = next(thread, targetThread, chat, view);
     if (!edit) {
       if (!targetList) targetList = model.list();
@@ -94,7 +95,11 @@ function create(model, send, onFailure) {
 
   function request(p) {
     if (p.Command === 'get_text') {
-      var part = model.text(p.ChatId, p.MessageId, p.Index);
+      // An edit may have moved the requested byte off a UTF-8 boundary.
+      // Report an invalid body rather than leaving the watch waiting.
+      var part;
+      try { part = model.text(p.ChatId, p.MessageId, p.Index); }
+      catch (_) { part = null; }
       body = {packet: {Type: 'body', ChatId: p.ChatId, MessageId: p.MessageId,
         Index: p.Index, SyncBytes: part ? part.bytes : 0, Text: part ? part.text : ''},
         ack: function() {}};
@@ -118,7 +123,17 @@ function create(model, send, onFailure) {
     return true;
   }
 
-  return {request: request, refresh: refresh};
+  // Login/QR and connection notices share the same single watch outbox.
+  function show(packet) {
+    if (packet.Type === 'login') {
+      connected = false;
+      body = null;
+    }
+    notice = {packet:packet, ack:function() {}};
+    pump();
+  }
+
+  return {request: request, refresh: refresh, show:show};
 }
 
 module.exports = {create: create};

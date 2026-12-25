@@ -1,12 +1,13 @@
 {
   "name": "PebblegramLab",
   "author": "ealang",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "pebble": {
     "displayName": "Pebblegram Lab",
     "uuid": "1dac3ab6-892b-48e5-ade4-8d848a44e0d7",
     "sdkVersion": "3",
+    "manifestVersion": 1,
     "enableMultiJS": true,
     "targetPlatforms": [
       "basalt",
@@ -41,7 +42,8 @@
       "SyncView",
       "SyncTime",
       "SyncBytes",
-      "SyncFlags"
+      "SyncFlags",
+      "ImageData"
     ],
     "resources": {
       "media": [
@@ -52,6 +54,9 @@
           "menuIcon": true
         }
       ]
-    }
+    },
+    "capabilities": [
+      "configurable"
+    ]
   }
 }

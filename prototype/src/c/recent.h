@@ -14,3 +14,4 @@ enum { RECENT_ROWS = 3 };
 // Copy the last complete tail for this peer into rows; zero if not cached.
 int recent_restore(const char *chat, Bubble *rows);
 void recent_save(const char *chat, const PgWindow *window, const Bubble *rows);
+void recent_clear(void);
