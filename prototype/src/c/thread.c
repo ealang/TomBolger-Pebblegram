@@ -3,6 +3,7 @@
 #include "message_keys.auto.h"
 #include "thread.h"
 #include "reader.h"
+#include "long_text_window.h"
 #include "recent.h"
 #include "list.h"
 #include <string.h>
@@ -35,7 +36,7 @@ static GFont message_font(uint8_t size) {
 void thread_set_text_sizes(uint8_t bubbles, uint8_t reader) {
   if (reader <= 3 && reader != s_reader_size) {
     s_reader_size = reader;
-    reader_set_font(message_font(reader));
+    long_text_window_set_font(message_font(reader));
   }
   if (bubbles > 3 || bubbles == s_bubble_size) return;
   s_bubble_size = bubbles;
@@ -542,6 +543,6 @@ void thread_open(PgModel *model, PgChat *chat, Navigate navigate) {
 }
 
 void thread_destroy(void) {
-  reader_destroy();
+  long_text_window_close();
   if (s_window) window_destroy(s_window);
 }

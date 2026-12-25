@@ -136,14 +136,15 @@ reopening should show the latest messages, not the old page.
    packets are ignored. On PG_RESYNC request a fresh start. A transport failure
    pauses sending; the next request rebuilds both mirrors from scratch.
 5. `get_text` requests bytes starting at Index for a specific chat and message.
-   The sender serializes each body response with normal sync. The watch copies
-   the existing preview into LongTextLayer, requests the remainder in UTF-8
-   ranges and appends each range in place. The reader indexes two wrapped
-   lines per block, reflows only the last block plus incoming text, and draws
-   the visible blocks inside a native ScrollLayer. It allocates for the open
-   message only, up to 16 KiB and 30,000 layout pixels. The component source
-   matches Scroll Bench c7de71a. The simulator does not edit text in
-   place; add a revision check before supporting live edits during a transfer.
+   The sender serializes each body response with normal sync. The shared
+   `long_text_window` opens on the preview using the full-message font.
+   `reader.c` appends validated UTF-8 ranges and cancels pending retries on
+   dismissal. The window handles scrolling and the fading position indicator
+   (a vertical bar or a curved arc). The two-line index and body are allocated
+   only while open, up to 16 KiB of text and 30,000 layout pixels. The
+   unmodified `long_text_{layer,window}.{c,h}` files are in `prototype/src/c`.
+   The simulator does not edit text in place; add a revision check before
+   supporting live edits during a transfer.
 
 From the repository root, run `node --test test/*.test.js` with a C compiler. The simulator replays
 JavaScript packets through the watch receiver with a host Dictionary shim.
