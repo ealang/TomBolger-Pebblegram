@@ -8,7 +8,7 @@ typedef struct {
 
 struct LongTextLayer {
   ScrollLayer *scroll;
-  Layer *canvas;
+  Layer *canvas, *header;
   Layer *indicator;
   AppTimer *hide_timer;
   int last_offset;
@@ -110,7 +110,7 @@ static bool index_text(LongTextLayer *r, int *total) {
 
 static void draw(Layer *canvas, GContext *ctx) {
   LongTextLayer *r = *(LongTextLayer **)layer_get_data(canvas);
-  int first = -scroll_layer_get_content_offset(r->scroll).y;
+  int first = -scroll_layer_get_content_offset(r->scroll).y - layer_get_frame(canvas).origin.y;
   int last = first + layer_get_frame(scroll_layer_get_layer(r->scroll)).size.h;
   int bottom = layer_get_bounds(canvas).size.h;
   graphics_context_set_text_color(ctx, GColorBlack);
@@ -221,13 +221,29 @@ fail:
   return NULL;
 }
 
+Layer *long_text_layer_add_header(LongTextLayer *r, int height, LayerUpdateProc draw) {
+  if (!r || r->header || height <= 0) return NULL;
+  GRect frame = layer_get_frame(r->canvas);
+  int offset = height > r->inset ? height - r->inset : 0;
+  if (frame.size.h + offset > MAX_HEIGHT) return NULL;
+  GSize size = scroll_layer_get_content_size(r->scroll);
+  r->header = layer_create(GRect(0, 0, size.w, height));
+  if (!r->header) return NULL;
+  layer_set_update_proc(r->header, draw);
+  scroll_layer_add_child(r->scroll, r->header);
+  frame.origin.y = offset;
+  layer_set_frame(r->canvas, frame);
+  scroll_layer_set_content_size(r->scroll, GSize(size.w, size.h + offset));
+  return r->header;
+}
+
 static void resize(LongTextLayer *r, int total) {
   GRect frame = layer_get_frame(r->canvas);
   if (frame.size.h != total) {
     frame.size.h = total;
     layer_set_frame(r->canvas, frame);
     GSize size = scroll_layer_get_content_size(r->scroll);
-    scroll_layer_set_content_size(r->scroll, GSize(size.w, total));
+    scroll_layer_set_content_size(r->scroll, GSize(size.w, total + frame.origin.y));
   }
   layer_mark_dirty(r->canvas);
 }
@@ -270,7 +286,8 @@ bool long_text_layer_set_font(LongTextLayer *r, GFont font) {
   if (!r) return false;
   if (!font) font = default_font();
   if (font == r->font) return true;
-  int top = -scroll_layer_get_content_offset(r->scroll).y;
+  int offset = layer_get_frame(r->canvas).origin.y;
+  int top = -scroll_layer_get_content_offset(r->scroll).y - offset;
   int anchor = 0;
   for (int i = 0; i < r->count && r->blocks[i].top <= top; ++i)
     anchor = r->blocks[i].offset;
@@ -281,7 +298,7 @@ bool long_text_layer_set_font(LongTextLayer *r, GFont font) {
   int y = 0;
   for (int i = 0; i < r->count && r->blocks[i].offset <= anchor; ++i)
     y = r->blocks[i].top - r->inset;
-  scroll_layer_set_content_offset(r->scroll, GPoint(0, -y), false);
+  if (top >= 0) scroll_layer_set_content_offset(r->scroll, GPoint(0, -y - offset), false);
   return true;
 }
 
@@ -324,6 +341,7 @@ void long_text_layer_destroy(LongTextLayer *r) {
   if (!r) return;
   if (r->hide_timer) app_timer_cancel(r->hide_timer);
   if (r->indicator) layer_destroy(r->indicator);
+  if (r->header) layer_destroy(r->header);
   if (r->canvas) layer_destroy(r->canvas);
   if (r->scroll) scroll_layer_destroy(r->scroll);
   free(r->blocks);

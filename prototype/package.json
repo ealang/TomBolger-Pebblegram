@@ -43,7 +43,9 @@
       "SyncTime",
       "SyncBytes",
       "SyncFlags",
-      "ImageData"
+      "ImageData",
+      "ImageTransferId",
+      "ImageSize"
     ],
     "resources": {
       "media": [

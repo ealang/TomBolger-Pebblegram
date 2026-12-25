@@ -961,6 +961,25 @@ function cancelImageRequests() {
   foregroundImageGeneration += 1;
 }
 
+// Detail images are native bitmaps too, but may span many AppMessages.
+// Preserve aspect ratio, reducing dimensions until the padded rows fit.
+function detail(raw, width, height, budget, mono) {
+  var source = rgbaBuffer(toUint8Array(raw));
+  var scale = Math.min(width / source.width, height / source.height);
+  var bpp = mono ? 1 : 4;
+  var w, h;
+  do {
+    w = Math.max(1, Math.round(source.width * scale));
+    h = Math.max(1, Math.round(source.height * scale));
+    if (pbiSize(w, h, bpp) <= budget) break;
+    if (w === 1 && h === 1) throw new Error('Image budget too small');
+    scale *= 0.9;
+  } while (true);
+  var rgb = resizeForWatch(source, w, h);
+  var kind = photoKind(rgb, w * h);
+  return mono ? encodePbi1(rgb, w, h, kind) : encodePbiIndexed(rgb, w, h, bpp, kind);
+}
+
 // One bounded PBI per AppMessage. Preserve the aspect ratio of inline stills.
 function thumbnail(raw, avatar, mono) {
   var source = rgbaBuffer(toUint8Array(raw));
@@ -974,6 +993,7 @@ function thumbnail(raw, avatar, mono) {
 
 module.exports = {
   thumbnail: thumbnail,
+  detail: detail,
   imageBytes: imageBytes,
   packBits: packBits,
   choosePhotoPlan: choosePhotoPlan,

@@ -50,12 +50,22 @@ function dialog(d, order) {
   };
 }
 
+function renditions(media) {
+  var sizes = media.photo ? media.photo.sizes : media.document && media.document.thumbs;
+  return (sizes || []).filter(function(s) {
+    return s.w > 0 && s.h > 0 && s.w <= 1280 && s.h <= 1280 && s.className !== 'VideoSize';
+  }).sort(function(a,b) { return a.w*a.h-b.w*b.h; });
+}
+
 function message(m, chat) {
   var media = m.media || {}, reply = m.replyTo || {};
   var photo = media.photo || (media.document && media.document.thumbs && media.document);
   if (media.spoiler || media.ttlSeconds || !photo || !photo.id) photo = null;
+  var sizes = photo && renditions(media);
+  var largest = sizes && sizes[sizes.length - 1];
   return {
     id: m.id, sender: m.out ? 'You' : name(m.sender) || (chat.group ? '' : chat.title),
+    width:largest && largest.w, height:largest && largest.h,
     image:photo ? 'p:' + photo.id : '', source:photo ? m : null,
     text: text(m), time: seconds(m.date), outgoing: !!m.out, edited: !!m.editDate,
     read: !!m.out && m.id <= chat.readMax, replyTo: reply.replyToMsgId || 0,
@@ -421,7 +431,7 @@ function create(getClient, model, publish, failure) {
     }, function() {}); // Keep the real unread count on error.
   }
 
-  function image(token) {
+  function image(token, target) {
     if (token[0] === 'a') {
       for (var id in peers) {
         if (peers[id].avatar === token) return rpc(client.downloadProfilePhoto(peers[id].entity, {isBig:false}));
@@ -430,11 +440,13 @@ function create(getClient, model, publish, failure) {
       for (var i = 0; i < page.rows.length; ++i) {
         var row = page.rows[i];
         if (row.image !== token) continue;
-        var media = row.source.media;
-        var sizes = media.photo ? media.photo.sizes : media.document.thumbs;
-        var thumb = (sizes || []).filter(function(s) {
-          return s.w && s.h && s.w <= 640 && s.h <= 640 && s.className !== 'VideoSize';
-        }).sort(function(a,b) { return a.w*a.h-b.w*b.h; })[0];
+        var sizes = renditions(row.source.media);
+        // Use the smallest adequate still. Never download a video or full document.
+        var thumb = target ? sizes.find(function(s) {
+          return s.w >= target.width || s.h >= target.height;
+        }) || sizes[sizes.length - 1] : sizes.find(function(s) {
+          return s.w <= 640 && s.h <= 640;
+        });
         if (thumb) return rpc(client.downloadMedia(row.source, {thumb:thumb.type || thumb}));
       }
     }

@@ -36,20 +36,7 @@ function sendMessage(chat, text, reply, quick) {
   });
 }
 
-function thumbnail(token, mono) {
-  var account = feed;
-  var packet = {Type:'image', ImageToken:token};
-  Promise.resolve().then(function() {
-    if (token[0] === 'a' && saved().ShowPhotos === false) return null;
-    return account.image(token);
-  }).then(function(raw) {
-    if (!raw || !raw.length) return;
-    var image = require('../../../src/pkjs/pgjs/image');
-    packet.ImageData = Array.prototype.slice.call(image.thumbnail(raw, token[0] === 'a', mono));
-  }).catch(function() { /* A missing thumbnail leaves initials or the media label. */ })
-    .then(function() { if (account === feed) radio(packet); });
-}
-
+var photos;
 var feed, view, retry, prompt, signingIn;
 var sync = require('./sync/sync').create(model, function(packet, ack, nack) {
   // Piggyback on list initialization/recovery rather than adding a startup RTT.
@@ -94,6 +81,7 @@ function start() {
   }, function(p) {
     sync.show({Type:'failed', SyncView:p.SyncView, ChatId:p.ChatId});
   });
+  photos = require('./photos').create(feed, radio);
   navigate({Command:'sync_start', SyncView:1, ChatId:'', MessageId:0});
 }
 
@@ -153,6 +141,7 @@ Pebble.addEventListener('webviewclosed', function(e) {
   } catch (_) { return; }
   if (!data || data.mode !== 'pgjs') return;
   if (data.resetSession) {
+    if (photos) photos.close();
     if (feed) feed.close();
     feed = null;
     clearTimeout(retry);
@@ -200,7 +189,12 @@ Pebble.addEventListener('appmessage', function(e) {
   else if (cmd === 'quick_reply') sendMessage(request.ChatId, field(p,'Text'), 0, true);
   else if (cmd === 'send_message') sendMessage(request.ChatId, field(p,'Text'), reply);
   else if (cmd === 'read') feed.read(request.ChatId, request.MessageId);
-  else if (cmd === 'image') thumbnail(field(p,'ImageToken'), !!field(p,'SyncFlags'));
+  else if (cmd === 'image') photos.thumbnail(field(p,'ImageToken'), !!field(p,'SyncFlags'), saved().ShowPhotos !== false);
+  else if (cmd === 'image_cancel') photos.cancel(field(p,'ImageTransferId'));
+  else if (cmd === 'image_open') photos.open({
+    id:field(p,'ImageTransferId'), token:field(p,'ImageToken'), mono:!!field(p,'SyncFlags'),
+    width:field(p,'ImageWidth'), height:field(p,'ImageHeight'), budget:field(p,'ImageSize')
+  });
   else if (cmd === 'get_text') sync.request(request);
   else if (cmd === 'sync_start' || cmd === 'sync_view') navigate(request);
 });

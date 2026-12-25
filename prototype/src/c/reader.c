@@ -1,4 +1,5 @@
 #include "reader.h"
+#include "photo.h"
 #include "compose.h"
 #ifdef LIVE_MIC
 #include "quote.h"
@@ -65,6 +66,7 @@ void reader_touch(const TouchEvent *event) {
 #endif
 
 static void closed(void *context) {
+  photo_close();
 #ifdef LIVE_MIC
   cancel_hold();
   s_reader = NULL;
@@ -155,6 +157,7 @@ void reader_open(const char *chat, const PgMessage *message, GFont font, bool qu
   scroll_layer_set_click_config_onto_window(scroll, s_reader);
 #endif
   request(NULL);
+  if (message->image[0]) photo_open(message);
 #ifdef LIVE_MIC
   if (quote) reply(NULL);
 #endif

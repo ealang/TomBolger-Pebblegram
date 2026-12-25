@@ -33,5 +33,5 @@ def build(ctx):
         binaries.append({'platform': platform, 'app_elf': elf})
     ctx.env = saved
     ctx.set_group('bundle')
-    js = ctx.path.ant_glob('src/pkjs/**/*.js', excl=['src/pkjs/index.js', 'src/pkjs/telegram.js'])
+    js = ctx.path.ant_glob('src/pkjs/**/*.js', excl=['src/pkjs/index.js', 'src/pkjs/telegram.js', 'src/pkjs/photos.js'])
     ctx.pbl_bundle(binaries=binaries, js=js, js_entry_file='src/pkjs/simulated.js')

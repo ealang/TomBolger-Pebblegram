@@ -65,7 +65,7 @@ static void navigate(const char *chat, uint32_t through, bool forward) {
 
 static void failed(DictionaryIterator *out, AppMessageResult result, void *ctx) {
   if (compose_failed(out, result)) return;
-  if (dict_find(out, MESSAGE_KEY_ImageToken)) return;
+  if (dict_find(out, MESSAGE_KEY_ImageToken) || dict_find(out, MESSAGE_KEY_ImageTransferId)) return;
   deadline(300);
 }
 
@@ -253,7 +253,7 @@ int main(void) {
   s_exiting = true;
   if (s_send) app_timer_cancel(s_send);
   compose_deinit();
-  media_clear();
   thread_destroy();
+  media_clear();
   window_destroy(s_window);
 }

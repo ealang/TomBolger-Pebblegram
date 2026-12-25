@@ -59,10 +59,18 @@ timestamps, conversation list and dictation UI keep their existing fonts.
   last visible ID. The phone marks an unread chat through that ID, not
   through messages that might have arrived since. Previews and history
   do not trigger reads.
-- Visible rows request avatars and photo/still thumbnails by token. The
-  phone returns one small bitmap per request, not full media. The watch
-  caches eight images and falls back to initials or text when unavailable.
-  Voice events take priority over queued image and sync packets.
+- Visible rows request single-packet thumbnails by token. The watch keeps
+  separate caches for avatars and inline stills (20 and 8 on Time 2/Round 2;
+  6 and 3 on older watches). The phone caches 64 thumbnails and four
+  watch-sized photos in RAM per session.
+- Opening a photo message requests one larger still via `image_open`
+  (token, transfer ID, dimensions, byte budget). The phone sends
+  `image_start`, consecutive `image_chunk` packets of up to 1600 bytes,
+  then `image_done` or `image_error`. Each packet waits for the previous
+  ACK and yields to voice and sync. The watch checks byte offsets and
+  bitmap dimensions before replacing the preview above the caption.
+  Leaving the reader frees the bitmap and sends `image_cancel` if pending.
+  A new request supersedes the last; late packets are ignored by ID.
 
 ## Trying the simulator
 

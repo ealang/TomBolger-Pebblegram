@@ -1,8 +1,9 @@
 #include "media.h"
+#include "photo.h"
 #include "message_keys.auto.h"
 #include <string.h>
 
-// Only visible rows ask for images. Share a bounded cache across both screens.
+// Keep avatars independent so scrolling through photos cannot evict them.
 // Keep the backing bytes until after destroying the non-owning GBitmap.
 typedef struct {
   char token[24];
@@ -11,7 +12,12 @@ typedef struct {
   uint8_t *bytes;
 } Entry;
 
-static Entry s_cache[8], *s_pending;
+#if defined(PBL_PLATFORM_EMERY) || defined(PBL_PLATFORM_GABBRO)
+enum { AVATARS = 20, THUMBS = 8 };
+#else
+enum { AVATARS = 6, THUMBS = 3 };
+#endif
+static Entry s_cache[AVATARS + THUMBS], *s_pending;
 static AppTimer *s_timer;
 static uint32_t s_age;
 static void (*s_redraw)(void);
@@ -25,6 +31,7 @@ static void discard(Entry *e) {
 void media_init(void (*redraw)(void)) { s_redraw = redraw; }
 
 void media_clear(void) {
+  photo_reset();
   if (s_timer) app_timer_cancel(s_timer);
   s_timer = NULL;
   s_pending = NULL;
@@ -34,6 +41,7 @@ void media_clear(void) {
 static void finish(void *context) {
   s_timer = NULL;
   s_pending = NULL;
+  photo_redraw();
   s_redraw();
 }
 
@@ -52,18 +60,18 @@ static void request(void *context) {
   if (!s_timer) s_pending = NULL;
 }
 
-GBitmap *media_get(const char *token) {
+static GBitmap *lookup(const char *token, bool fetch) {
   if (!token[0]) return NULL;
-  Entry *old = s_cache;
-  for (unsigned i = 0; i < sizeof(s_cache) / sizeof(*s_cache); ++i) {
-    Entry *e = &s_cache[i];
+  bool avatar = token[0] == 'a';
+  Entry *first = s_cache + (avatar ? 0 : AVATARS), *old = first;
+  for (Entry *e = first; e < first + (avatar ? AVATARS : THUMBS); ++e) {
     if (!strcmp(e->token, token)) {
       e->age = ++s_age;
       return e->bitmap;
     }
     if (e->age < old->age) old = e;
   }
-  if (!s_pending && heap_bytes_free() > 5500) {
+  if (fetch && !s_pending && heap_bytes_free() > 8500) {
     discard(old);
     strcpy(old->token, token);
     old->age = ++s_age;
@@ -73,6 +81,9 @@ GBitmap *media_get(const char *token) {
   }
   return NULL;
 }
+
+GBitmap *media_get(const char *token) { return lookup(token, true); }
+GBitmap *media_cached(const char *token) { return lookup(token, false); }
 
 static bool valid(const uint8_t *d, size_t size, bool avatar) {
   if (size < 12 || d[1] || d[3] != 16 || d[4] || d[5] || d[6] || d[7] || d[9] || d[11]) return false;
@@ -84,7 +95,9 @@ static bool valid(const uint8_t *d, size_t size, bool avatar) {
 
 bool media_receive(DictionaryIterator *in) {
   Tuple *type = dict_find(in, MESSAGE_KEY_Type);
-  if (!type || type->type != TUPLE_CSTRING || strcmp(type->value->cstring, "image")) return false;
+  if (!type || type->type != TUPLE_CSTRING) return false;
+  if (strncmp(type->value->cstring, "image_", 6) == 0) return photo_receive(in, type->value->cstring);
+  if (strcmp(type->value->cstring, "image")) return false;
   Tuple *id = dict_find(in, MESSAGE_KEY_ImageToken);
   if (!s_pending || !id || id->type != TUPLE_CSTRING ||
       strcmp(id->value->cstring, s_pending->token)) return true;

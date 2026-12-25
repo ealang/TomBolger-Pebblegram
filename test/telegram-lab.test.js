@@ -319,6 +319,10 @@ test('request avatars and thumbnails only on demand and omit spoilers and expiri
   await feed.image(model.list().rows[0].ImageToken);
   await feed.image(rows.at(-1).ImageToken);
   assert.deepEqual(calls,[[entity,{isBig:false}],[client.rows.at(-1),{thumb:'s'}]]);
+  assert.equal(rows.at(-1).ImageWidth, 1200);
+  assert.equal(rows.at(-1).ImageHeight, 800);
+  await feed.image(rows.at(-1).ImageToken, {width:200,height:133});
+  assert.deepEqual(calls.at(-1), [client.rows.at(-1),{thumb:'x'}]);
   await assert.rejects(feed.image('p:123'), /unavailable/);
   feed.close();
 });

@@ -8,6 +8,8 @@ typedef struct LongTextLayer LongTextLayer;
 // Returns NULL on invalid input, allocation failure or excessive document size.
 LongTextLayer *long_text_layer_create(Window *window, GRect frame, GFont font,
                                       const char *text, uint8_t lines_per_block);
+// Reserve space before the text, once at open. The layer owns the header.
+Layer *long_text_layer_add_header(LongTextLayer *reader, int height, LayerUpdateProc draw);
 // Append a complete UTF-8 fragment without repositioning the reader.
 // On failure, the previous text remains visible.
 bool long_text_layer_append(LongTextLayer *reader, const char *fragment);
