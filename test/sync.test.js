@@ -172,3 +172,16 @@ test('simulated phone to C: burst, edits, navigation, uncertain delivery and rec
   assert.ok(!pending);
   replay(trace);
 });
+
+test('watch-only recent previews: latest three, peer isolation, refresh and LRU eviction', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pg-recent-'));
+  try {
+    const exe = path.join(dir, 'recent');
+    execFileSync('cc', ['-std=c11', '-Wall', '-Wextra', '-Werror', '-Itest/sync',
+      '-Iprototype/src/c', 'test/sync/recent.c', 'prototype/src/c/recent.c', '-o', exe],
+      {cwd: path.join(__dirname, '..')});
+    execFileSync(exe);
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});

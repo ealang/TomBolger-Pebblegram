@@ -19,6 +19,21 @@ Select a bubble for the full text; Back returns to the same thread, then the lis
 The "Field notes" message (#35) has numbered paragraphs and an END 18 marker
 to check long reads and UTF-8 boundaries. The simulator resets on restart.
 
+## Recent conversations
+
+On reopen the watch immediately draws up to three cached bubbles, then
+requests the latest window as usual. Only completed windows without newer
+messages replace a preview. Paged history and partial batches do not. This
+is a display cache, not part of the phone's acknowledged sync state. It
+keeps three peers by last visit in RAM (1,612 bytes on Time 2), not message
+bodies. Restarting the app clears it. A tap before refresh completes waits
+for the matching message ID in the fresh window.
+
+To check freshness, open a chat, return to the list, hold Select to inject
+a burst and reopen it. The new tail should replace the old preview even
+with no overlapping message IDs. Also try scrolling back before closing:
+reopening should show the latest messages, not the old page.
+
 ## Data
 
 - `src/pkjs/sync/model.js`: call `create()`. Supply complete conversation
@@ -75,7 +90,7 @@ From the repository root, run `node --test test/*.test.js` with a C compiler. Th
 JavaScript packets through the watch receiver with a host Dictionary shim.
 It does not exercise Bluetooth, the UI, or a real Telegram session.
 
-Recent-chat caching, images, phone eviction policy and a real Telegram adapter
+Images, phone eviction policy and a real Telegram adapter
 are not part of this lab yet.
 
 ## Touch regression check (Time 2)

@@ -106,3 +106,22 @@ test('Lab: older pages, arrivals while reading, UTF-8 ranges and return to live'
   tick();
   assert.deepEqual(ids(drain().filter(p => p.SyncView === view)), [38]);
 });
+
+test('Lab: reopening after a burst replaces all three cached previews', () => {
+  const {handlers, drain} = launch();
+  drain();
+  let view = 0;
+  function open(chat) {
+    handlers.appmessage({payload: {Command:'sync_view', SyncView:++view, ChatId:chat, MessageId:0}});
+    return drain().filter(p => p.SyncView === view);
+  }
+  assert.equal(open('g:1').at(-2).MessageId, 36);
+  open('');
+  handlers.appmessage({payload:{Command:'simulate', ChatId:'g:1', Count:12}});
+  drain();
+  const packets = open('g:1');
+  assert.equal(packets[0].Type, 'reset');
+  assert.deepEqual(packets.filter(p => p.Type === 'put').map(p => p.MessageId),
+    [40,41,42,43,44,45,46,47,48]);
+  assert.equal(packets.at(-1).Type, 'done');
+});

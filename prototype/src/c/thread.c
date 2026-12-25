@@ -1,5 +1,6 @@
 #include "thread.h"
 #include "reader.h"
+#include "recent.h"
 #include "list.h"
 #include <string.h>
 
@@ -14,14 +15,9 @@ static int s_count;
 static bool s_free_scroll;
 static AppTimer *s_settle;
 
-// Keep the last complete set of previews visible while the next page arrives.
-// The full prefixes stay in PgModel; no pointers into moving rows.
-typedef struct {
-  uint32_t id;
-  char preview[112], name[36], stamp[8];
-  uint8_t flags;
-  int16_t height, width;
-} Bubble;
+// A preview is display-only until the phone supplies the new active window.
+static bool s_preview;
+static uint32_t s_pending_open;
 static Bubble s_rows[9];
 
 #define SIDE PBL_IF_ROUND_ELSE(32, 10)
@@ -138,7 +134,7 @@ static void draw(GContext *ctx, const Layer *cell, MenuIndex *index, void *data)
   graphics_fill_rect(ctx, r, 0, GCornerNone);
   if (index->row >= s_count) {
     graphics_context_set_text_color(ctx, GColorBlack);
-    graphics_draw_text(ctx, "Loading...", fonts_get_system_font(FONT_KEY_GOTHIC_18),
+    graphics_draw_text(ctx, s_changed ? "Loading..." : "No messages", fonts_get_system_font(FONT_KEY_GOTHIC_18),
         GRect(0, 28, r.size.w, 25), GTextOverflowModeFill, GTextAlignmentCenter, NULL);
     return;
   }
@@ -173,15 +169,22 @@ static int16_t height(MenuLayer *menu, MenuIndex *index, void *data) {
   return index->row < s_count ? s_rows[index->row].height + 6 : 100;
 }
 
-static void open_message(MenuLayer *menu, MenuIndex *index, void *data) {
-  if (index->row >= s_count) return;
+static void open_by_id(uint32_t id) {
+  if (strcmp(s_chat, s_model->chat_id)) return;
   for (int i = 0; i < s_model->thread.count; i++) {
     PgMessage *m = &s_model->messages[i];
-    if (m->id == s_rows[index->row].id) {
+    if (m->id == id) {
       reader_open(s_chat, m);
       return;
     }
   }
+}
+
+static void open_message(MenuLayer *menu, MenuIndex *index, void *data) {
+  if (index->row >= s_count) return;
+  uint32_t id = s_rows[index->row].id;
+  if (s_preview) s_pending_open = id;
+  else open_by_id(id);
 }
 
 static int row_top(int index) {
@@ -219,6 +222,7 @@ static int s_last_y;
 static void settled(void *context) {
   s_settle = NULL;
   if (!s_menu || !s_count || !s_free_scroll || window_stack_get_top_window() != s_window) return;
+  if (s_preview) return;
   int top = scroll_y();
   if (s_last_y != top) {
     s_last_y = top;
@@ -250,9 +254,11 @@ static void observe_touch(const TouchEvent *event, void *context) {
     dragging = true;
     cancel_settle();
     s_free_scroll = true;
+    s_pending_open = 0;
     if (s_follow) {
       s_follow = false;
-      s_navigate(s_chat, s_rows[s_count - 1].id, false);
+      // Never pin history to a possibly stale preview ID.
+      if (!s_preview) s_navigate(s_chat, s_rows[s_count - 1].id, false);
     }
   }
   if (event->type == TouchEvent_Liftoff) {
@@ -269,6 +275,11 @@ static void changed(MenuLayer *menu, MenuIndex index, MenuIndex old, void *data)
   if (s_reloading || !s_count || index.row >= s_count) return;
   cancel_settle();
   s_free_scroll = false;
+  s_pending_open = 0;
+  if (s_preview) {
+    s_follow = index.row == s_count - 1;
+    return;
+  }
   uint32_t end = s_rows[s_count - 1].id;
   if (!index.row && s_older) {
     s_follow = false;
@@ -294,6 +305,8 @@ void thread_update(void) {
   // A new-message indicator alone must not recenter the reader's selection.
   if (!s_changed) return;
   s_changed = false;
+  bool was_preview = s_preview;
+  s_preview = false;
   // Keep the same bubble at the same pixel when a page is added above
   // or below. The selected item can be nowhere near the visible rows.
   int y = scroll_y();
@@ -307,6 +320,12 @@ void thread_update(void) {
     make_bubble(&s_rows[i], &s_model->messages[i], width);
     if (!s_follow && s_rows[i].id == anchor) select = i;
   }
+  recent_save(s_chat, &s_model->thread, s_rows);
+  // A burst or deletion may have displaced every cached bubble.
+  if (was_preview && (!s_count || s_rows[select].id != anchor)) {
+    s_follow = true;
+    s_free_scroll = false;
+  }
   s_reloading = true;
   menu_layer_reload_data(s_menu);
   if (s_free_scroll) {
@@ -318,6 +337,14 @@ void thread_update(void) {
         s_follow && PBL_IF_ROUND_ELSE(false, true) ? MenuRowAlignBottom : MenuRowAlignCenter, false);
   }
   s_reloading = false;
+  if (was_preview && !s_follow && s_count) {
+    s_navigate(s_chat, s_rows[s_count - 1].id, false);
+  }
+  if (s_pending_open) {
+    uint32_t id = s_pending_open;
+    s_pending_open = 0;
+    open_by_id(id);
+  }
 }
 
 static void load(Window *window) {
@@ -330,12 +357,18 @@ static void load(Window *window) {
   s_menu = menu_layer_create(GRect(0, HEADER_H, b.size.w, b.size.h - HEADER_H));
   menu_layer_set_center_focused(s_menu, PBL_IF_ROUND_ELSE(true, false));
   menu_layer_set_normal_colors(s_menu, BG, GColorBlack);
+  s_reloading = true;
   menu_layer_set_callbacks(s_menu, NULL, (MenuLayerCallbacks){
     .get_num_rows = rows, .get_cell_height = height, .draw_row = draw,
     .select_click = open_message, .selection_changed = changed,
   });
   menu_layer_set_click_config_onto_window(s_menu, window);
   layer_add_child(root, menu_layer_get_layer(s_menu));
+  if (s_preview) {
+    menu_layer_set_selected_index(s_menu, MenuIndex(0, s_count - 1),
+        PBL_IF_ROUND_ELSE(MenuRowAlignCenter, MenuRowAlignBottom), false);
+  }
+  s_reloading = false;
 #if defined(PBL_PLATFORM_EMERY) && defined(_PBL_API_EXISTS_touch_service_subscribe)
   touch_service_subscribe(observe_touch, NULL);
 #endif
@@ -363,7 +396,9 @@ void thread_open(PgModel *model, PgChat *chat, Navigate navigate) {
   strcpy(s_chat, chat->id);
   s_follow = true;
   s_free_scroll = false;
-  s_count = 0;
+  s_pending_open = 0;
+  s_count = recent_restore(s_chat, s_rows);
+  s_preview = s_count > 0;
   s_changed = true;
   s_newer = s_older = false;
   window_stack_push(s_window, false);
