@@ -13,7 +13,7 @@ void quick_replies_set(const char *lines) {
   // ActionMenu borrows its labels until did_close, including during animation.
   if (!s_menu || action_menu_get_context(s_menu) != s_lines) free(s_lines);
   s_lines = NULL;
-  if (s_menu && s_selected) action_menu_close(s_menu, false);
+  if (s_menu && action_menu_get_context(s_menu) && s_selected) action_menu_close(s_menu, false);
   s_count = 0;
   if (!lines || !*lines) return;
   size_t bytes = strlen(lines) + 1;
@@ -48,19 +48,19 @@ static void closed(ActionMenu *menu, const ActionMenuItem *item, void *context) 
   if (s_selected) s_selected(NULL);
 }
 
-bool quick_replies_open(void (*selected)(const char *)) {
-  if (s_menu || !s_count) return false;
-  ActionMenuLevel *root = action_menu_level_create(s_count);
+static bool open_menu(const char **items, int count, void *owner, void (*selected)(const char *)) {
+  if (s_menu || !count) return false;
+  ActionMenuLevel *root = action_menu_level_create(count);
   if (!root) return false;
-  for (int i = 0; i < s_count; i++) {
-    if (!action_menu_level_add_action(root, s_items[i], choose, NULL)) {
+  for (int i = 0; i < count; i++) {
+    if (!action_menu_level_add_action(root, items[i], choose, NULL)) {
       action_menu_hierarchy_destroy(root, NULL, NULL);
       return false;
     }
   }
   ActionMenuConfig config = {
     .root_level = root,
-    .context = s_lines,
+    .context = owner,
     .colors = {.background = GColorCobaltBlue, .foreground = GColorWhite},
     .align = ActionMenuAlignCenter,
     .did_close = closed,
@@ -69,4 +69,13 @@ bool quick_replies_open(void (*selected)(const char *)) {
   s_menu = action_menu_open(&config);
   if (!s_menu) action_menu_hierarchy_destroy(root, NULL, NULL);
   return s_menu != NULL;
+}
+
+bool quick_replies_open(void (*selected)(const char *)) {
+  return open_menu(s_items, s_count, s_lines, selected);
+}
+
+bool confirm_reply_open(void (*selected)(const char *)) {
+  const char *items[] = {"Send", "Discard"};
+  return open_menu(items, 2, NULL, selected);
 }

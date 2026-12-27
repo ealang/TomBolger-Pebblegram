@@ -15,11 +15,12 @@ sequence, keeping the original reply target and signing only the last part
 if it fits. **Check part N/M** means part N is unconfirmed and later parts
 were not attempted. Check the chat before resending; there is no automatic retry.
 
-The optional 15-minute watch timer stops capture and drains the tail without
-authorizing delivery. Select accepts the draft; Back discards it. The phone
-has one live session, shared across notification pauses. Its separate cleanup
-timer expires only after 15 minutes 30 seconds without microphone packets,
-in case the end command never arrives. Neither timer detects silent speech.
+The five-minute watch timer resets on recognized text and pauses during
+interruptions. On expiry, the recorder drains the tail and reports
+`VoiceTimedOut` instead of `VoiceCompleted`. Only Pebblegram vibrates and
+asks before sending. The phone has one live session across interruptions.
+Its separate cleanup timer expires after 15 minutes 30 seconds without
+microphone packets, in case the end command never arrives.
 
 Chat bubbles and full messages have independent size and bold settings
 (Gothic 14, 18, 24 or 28). Bubbles default to Medium Regular (18); the reader

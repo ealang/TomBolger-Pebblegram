@@ -183,8 +183,6 @@
       <div class="hint">One per line, up to 12 replies of 80 UTF-8 bytes each. Hold Reply to choose one. Selecting sends it immediately without a signature.</div>
       <label for="signature">Voice message signature</label>
       <input id="signature" type="text" placeholder="Leave empty to disable">
-      <label><input id="limitVoice" type="checkbox" style="width:auto"> Stop live dictation after 15 minutes</label>
-      <div class="hint">At the limit, Select sends and Back discards. Long dictations are sent as several messages.</div>
       <label for="voiceKey">OpenAI API key for live dictation</label>
       <input id="voiceKey" type="password" autocomplete="off">
       <div class="hint">Leave blank to keep the saved key. Enter none to remove it.</div>
@@ -287,7 +285,6 @@
       document.getElementById('textSize').value = String(query.TextSize);
       document.getElementById('textBold').checked = query.TextBold === 1;
       document.getElementById('quickReplies').value = query.QuickReplies || '';
-      document.getElementById('limitVoice').checked = query.LimitVoice !== 0;
       document.getElementById('signature').value = query.signature || '';
       document.getElementById('voiceKey').placeholder = query.hasKey ? 'Saved' : 'Not set';
       document.getElementById('model').value = query.model || '';
@@ -373,7 +370,6 @@
           return;
         }
         data.QuickReplies = lines.join('\n');
-        data.LimitVoice = Number(document.getElementById('limitVoice').checked);
         data.Signature = document.getElementById('signature').value;
         data.OpenAiKey = document.getElementById('voiceKey').value;
         data.OpenAiModel = document.getElementById('model').value;

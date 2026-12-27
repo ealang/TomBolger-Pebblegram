@@ -26,7 +26,6 @@ function watchSettings(prefs) {
   }
   return {BubbleSize:size(prefs.BubbleSize, 1), TextSize:size(prefs.TextSize, 2),
     BubbleBold:flag(prefs.BubbleBold, 0), TextBold:flag(prefs.TextBold, 1),
-    LimitVoice:flag(prefs.LimitVoice, 1),
     QuickReplies:typeof prefs.QuickReplies === 'string' ? prefs.QuickReplies : ''};
 }
 

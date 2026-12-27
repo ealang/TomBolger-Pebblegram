@@ -76,12 +76,19 @@ static void layout(void *context) {
   quote_layout();
 }
 
+static void confirm(const char *choice) {
+  if (choice && !strcmp(choice, "Send")) send(NULL);
+  else release("");
+}
+
 static void event(VoiceEvent kind, const char *text, void *context) {
   switch (kind) {
     case VoiceStarted: return;
-    case VoiceLimitReached:
+    case VoiceTimedOut:
+      quote_close();
       vibes_short_pulse();
-      quote_limit_reached();
+      if (!s_text) release("Nothing to send");
+      else if (!confirm_reply_open(confirm)) release("Not sent");
       return;
     case VoiceText:
       if (*text) s_text = true;
@@ -177,8 +184,6 @@ bool compose_failed(DictionaryIterator *out, AppMessageResult result) {
 bool compose_receive(DictionaryIterator *in) {
 #ifdef LIVE_MIC
   if (voice_inbox(in)) return true;
-  Tuple *limit = dict_find(in, MESSAGE_KEY_LimitVoice);
-  if (limit) voice_set_limit_enabled(limit->value->uint8 != 0);
 #endif
   Tuple *replies = dict_find(in, MESSAGE_KEY_QuickReplies);
   if (replies && replies->type == TUPLE_CSTRING) quick_replies_set(replies->value->cstring);

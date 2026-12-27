@@ -7,8 +7,7 @@
 static Window *s_window;
 static TextLayer *s_live_layer;
 static char s_preview[1024];
-static bool s_clipped;
-static const char *s_status;
+static bool s_clipped, s_finalizing;
 
 static GRect prv_live_frame(void) {
   Layer *root = window_get_root_layer(s_window);
@@ -48,11 +47,11 @@ void voice_layout(void) {
   Layer *layer = text_layer_get_layer(s_live_layer);
   // Center status text in the same layer. After Select, use the full screen
   // so the label doesn't move when the system mic banner disappears.
-  GRect frame = s_status ? layer_get_bounds(window_get_root_layer(s_window)) : prv_live_frame();
+  GRect frame = s_finalizing ? layer_get_bounds(window_get_root_layer(s_window)) : prv_live_frame();
   layer_set_frame(layer, frame);
-  if (s_status) {
+  if (s_finalizing) {
     text_layer_set_text_alignment(s_live_layer, GTextAlignmentCenter);
-    text_layer_set_text(s_live_layer, s_status);
+    text_layer_set_text(s_live_layer, "Finalizing...");
     int height = text_layer_get_content_size(s_live_layer).h;
     if (height < frame.size.h) {
       frame.origin.y += (frame.size.h - height) / 2;
@@ -84,8 +83,8 @@ void voice_window_append(const char *delta) {
   voice_layout();
 }
 
-void voice_window_status(const char *status) {
-  s_status = status;
+void voice_window_finalizing(void) {
+  s_finalizing = true;
   voice_layout();
 }
 
@@ -123,8 +122,7 @@ static void prv_unload(Window *window) {
 bool voice_window_open(void) {
   s_window = window_create();
   if (!s_window) return false;
-  s_clipped = false;
-  s_status = NULL;
+  s_clipped = s_finalizing = false;
   s_preview[0] = '\0';
   window_set_window_handlers(s_window, (WindowHandlers){.load = prv_load, .unload = prv_unload});
   window_set_click_config_provider(s_window, prv_click_config);

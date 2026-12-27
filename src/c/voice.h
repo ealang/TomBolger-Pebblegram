@@ -3,7 +3,7 @@
 #include <pebble.h>
 
 typedef enum { VoiceDismissOnCompletion, VoiceDismissOnStop, VoiceNoWindow } VoiceDismissal;
-typedef enum { VoiceStarted, VoiceText, VoiceCompleted, VoiceCancelled, VoiceError, VoiceLimitReached } VoiceEvent;
+typedef enum { VoiceStarted, VoiceText, VoiceCompleted, VoiceCancelled, VoiceError, VoiceTimedOut } VoiceEvent;
 
 // One dictation, including any notification pauses. Text is borrowed for the
 // callback only (Text: UTF-8 fragment; Error: explanation; otherwise NULL).
@@ -13,16 +13,16 @@ typedef void (*VoiceHandler)(VoiceEvent event, const char *text, void *context);
 // Shared leaves both services entirely under the host's control.
 bool voice_init(void);
 void voice_init_shared(void);
-void voice_set_limit_enabled(bool enabled);  // Next recording; 15 minutes by default.
+// Set while idle. Default: five minutes without new text. Zero disables it.
+void voice_set_inactivity_timeout_ms(uint32_t ms);
 void voice_deinit(void);  // App shutdown: no callback.
 
 // False without events if not initialized, busy or missing a handler.
 // A local failure can precede Started. The terminal callback releases the
 // recorder; closing the window does not. DismissOnStop needs a window below it.
 bool voice_record(VoiceHandler handler, void *context);
-// VoiceLimitReached: the mic stopped, but more VoiceText may follow.
-// Select/Back still decide whether to accept the draft. VoiceNoWindow
-// hosts supply that UI and call voice_stop / voice_cancel.
+// VoiceTimedOut replaces VoiceCompleted after an idle stop, once the last
+// text arrives. VoiceNoWindow hosts supply UI and call voice_stop / voice_cancel.
 bool voice_record_with_policy(VoiceDismissal policy, VoiceHandler handler, void *context);
 void voice_stop(void);    // Select: stop the mic and drain the last words.
 bool voice_cancel(void);  // Back: discard and await cleanup. False if already idle.

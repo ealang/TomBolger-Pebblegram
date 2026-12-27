@@ -148,7 +148,6 @@ test('Lab phone entry: no traffic before login, local settings, watch refresh an
   await settle();
   assert.equal(packets.at(-1).Count,2);
   const reset = packets.find(p=>p.Type==='reset');
-  assert.equal(reset.LimitVoice,1);
   assert.equal(reset.QuickReplies,'');
   assert.equal(reset.TextSize,3);
   assert.equal(reset.BubbleSize,1);
@@ -162,8 +161,6 @@ test('Lab phone entry: no traffic before login, local settings, watch refresh an
   }};
   vm.runInNewContext(html.split('<script>')[1].split('</script>')[0],{document});
   assert.equal(fields.textSize.value,'3');
-  assert.equal(fields.limitVoice.checked,true);
-  fields.limitVoice.checked = false;
   assert.equal(fields.bubbleBold.checked,false);
   assert.equal(fields.textBold.checked,true);
   assert.equal(fields.bubbleSize.value,'1');
@@ -195,14 +192,11 @@ test('Lab phone entry: no traffic before login, local settings, watch refresh an
     assert.equal(prefs.TextSize,size);
     assert.equal(prefs.BubbleSize,3-size);
     assert.equal(prefs.Signature,'test');
-    assert.equal(prefs.LimitVoice,0);
-    assert.equal(packets.at(-1).LimitVoice,0);
     assert.equal(prefs.QuickReplies,replies);
     assert.equal(packets.at(-1).QuickReplies,replies);
   }
   handlers.showConfiguration();
   vm.runInNewContext(decodeURIComponent(url).split('<script>')[1].split('</script>')[0],{document});
-  assert.equal(fields.limitVoice.checked,false);
   assert.equal(fields.quickReplies.value,replies);
   assert.equal(fields.bubbleBold.checked,true);
   assert.equal(fields.textBold.checked,true);

@@ -1,12 +1,12 @@
 #include "voice.h"
 #include "voice_window.h"
 
-#define MAX_SESSION_MS (15 * 60 * 1000)
+#define DEFAULT_IDLE_MS (5 * 60 * 1000)
 #define FINISH_MS 24000
 #define CANCEL_MS 8000
 
 static enum { Off, Standalone, Shared } s_mode;
-typedef enum { Idle, Recording, Finishing, Cancelling, AtLimit, Ready } VoiceState;
+typedef enum { Idle, Recording, Finishing, Cancelling, TimingOut } VoiceState;
 static VoiceState s_state;
 static VoiceHandler s_handler;
 static VoiceDismissal s_dismissal;
@@ -19,10 +19,11 @@ static bool s_has_parent, s_cleanup_pending;
 static AppTimer *s_deadline, *s_retry, *s_mic_retry;
 static bool s_mic_requested;
 static bool s_cold_start = true;
-static bool s_limit_enabled = true;
+static uint32_t s_idle_ms = DEFAULT_IDLE_MS;
+static uint32_t s_remaining_ms, s_armed_at;
 
-void voice_set_limit_enabled(bool enabled) {
-  s_limit_enabled = enabled;
+void voice_set_inactivity_timeout_ms(uint32_t ms) {
+  if (s_state == Idle) s_idle_ms = ms;
 }
 
 static void prv_cancel_timer(AppTimer **timer) {
@@ -120,8 +121,7 @@ static void prv_end(VoiceState next);
 static void prv_timeout(void *context) {
   s_deadline = NULL;
   if (s_state == Recording) {
-    // A deadline can stop the microphone but cannot authorize a send.
-    prv_end(AtLimit);
+    prv_end(TimingOut);
   } else if (s_state == Cancelling) prv_error("Cancellation timed out.");
   else prv_error("Transcription timed out.");
 }
@@ -135,10 +135,11 @@ static void prv_end(VoiceState next) {
   }
   s_state = next;
   prv_stop_mic();
-  // On timeout keep the window open for an explicit Select or Back.
+  // Keep the recording window during automatic finalization. No app action
+  // should be exposed under the user's finger before the terminal callback.
   if (!cancel && s_dismissal != VoiceNoWindow) {
     if (next == Finishing && s_has_parent && s_dismissal == VoiceDismissOnStop) voice_window_close();
-    else voice_window_status("Finalizing...");
+    else voice_window_finalizing();
   }
   prv_cancel_timer(&s_deadline);
   s_deadline = app_timer_register(cancel ? CANCEL_MS : FINISH_MS, prv_timeout, NULL);
@@ -148,24 +149,34 @@ static void prv_end(VoiceState next) {
   }
   // Select or Back can beat the first phone packet. prv_send waits for its ID.
   prv_reason(cancel ? "cancel" : "finish");
-  // Notify immediately, not after the phone returns the last words.
-  if (next == AtLimit) s_handler(VoiceLimitReached, NULL, s_context);
 }
 
 void voice_stop(void) {
   if (s_state == Recording) prv_end(Finishing);
-  else if (s_state == Ready) prv_finish(VoiceCompleted, NULL);
-  else if (s_state == AtLimit) {
-    s_state = Finishing;
-    if (s_has_parent && s_dismissal == VoiceDismissOnStop) voice_window_close();
-  }
 }
 
 bool voice_cancel(void) {
   if (s_state == Idle) return false;
-  if (s_state == Ready) prv_finish(VoiceCancelled, NULL);
-  else if (s_state != Cancelling) prv_end(Cancelling);
+  if (s_state != Cancelling) prv_end(Cancelling);
   return true;
+}
+
+static uint32_t prv_now_ms(void) {
+  time_t seconds;
+  uint16_t ms = time_ms(&seconds, NULL);
+  return (uint32_t)seconds * 1000u + ms;
+}
+
+// The same timer is reused for the finish/cancel deadlines. Only arm the
+// inactivity timer while the microphone is actually capturing.
+static bool prv_arm_idle(void) {
+  if (!s_remaining_ms) return true;
+  s_armed_at = prv_now_ms();
+  if (s_deadline && app_timer_reschedule(s_deadline, s_remaining_ms)) return true;
+  s_deadline = app_timer_register(s_remaining_ms, prv_timeout, NULL);
+  if (s_deadline) return true;
+  prv_error("Could not start recording timer.");
+  return false;
 }
 
 static void prv_mic_try(void *context);
@@ -178,12 +189,18 @@ static void prv_mic_later(uint32_t delay_ms) {
 static void prv_mic_started(void *context) {
   s_cold_start = false;
   s_starts++;
+  if (s_state == Recording) prv_arm_idle();
 }
 
 static void prv_mic_stopped(MicStreamStopReason reason, void *context) {
   s_mic_requested = false;
   if (s_state != Recording) return;
   if (reason == MicStreamStopReasonFocusLost || reason == MicStreamStopReasonInterrupted) {
+    if (s_deadline) {
+      uint32_t elapsed = prv_now_ms() - s_armed_at;
+      s_remaining_ms = elapsed < s_remaining_ms ? s_remaining_ms - elapsed : 1;
+      prv_cancel_timer(&s_deadline);
+    }
     prv_mic_later(300);
   } else if (reason == MicStreamStopReasonPhone) {
     // At launch the phone can refuse setup before it registers the JS
@@ -225,6 +242,7 @@ bool voice_record_with_policy(VoiceDismissal policy, VoiceHandler handler, void 
     return true;
   }
   s_state = Recording;
+  s_remaining_ms = s_idle_ms;
   s_handler = handler;
   s_dismissal = policy;
   s_session = s_serial = s_starts = 0;
@@ -237,8 +255,6 @@ bool voice_record_with_policy(VoiceDismissal policy, VoiceHandler handler, void 
     prv_error("This needs watch firmware 4.44.3 or newer.");
   } else if (policy != VoiceNoWindow && !voice_window_open()) {
     prv_error("Could not open recorder.");
-  } else if (s_limit_enabled && !(s_deadline = app_timer_register(MAX_SESSION_MS, prv_timeout, NULL))) {
-    prv_error("Could not start recording timer.");
   } else {
     prv_mic_try(NULL);
   }
@@ -288,17 +304,22 @@ bool voice_inbox(DictionaryIterator *iter) {
   if (!strcmp(kind, "started")) {
     if (s_serial == 1) s_handler(VoiceStarted, NULL, s_context);
   } else if (!strcmp(kind, "text") && text) {
-    if (s_state == Recording && s_dismissal != VoiceNoWindow) voice_window_append(text);
+    if (s_state == Recording) {
+      const char *word = text;
+      while (*word && (uint8_t)*word <= ' ') ++word;
+      if (*word) {
+        s_remaining_ms = s_idle_ms;
+        // Late text during a notification resets the budget but not the mic.
+        if (s_deadline && !prv_arm_idle()) return true;
+      }
+      if (s_dismissal != VoiceNoWindow) voice_window_append(text);
+    }
     s_handler(VoiceText, text, s_context);
   } else if (!strcmp(kind, "completed") &&
-             (s_state == Finishing || s_state == Cancelling || s_state == AtLimit)) {
-    if (s_state == AtLimit) {
-      prv_cancel_timer(&s_deadline);
-      s_state = Ready;
-      if (s_dismissal != VoiceNoWindow) voice_window_status("Time limit\nSelect to send\nBack to cancel");
-    } else {
-      prv_finish(s_state == Cancelling ? VoiceCancelled : VoiceCompleted, NULL);
-    }
+             (s_state == Finishing || s_state == Cancelling || s_state == TimingOut)) {
+    // No extra wire event. The stop reason only changes the terminal callback.
+    prv_finish(s_state == Cancelling ? VoiceCancelled :
+               s_state == TimingOut ? VoiceTimedOut : VoiceCompleted, NULL);
   } else if (!strcmp(kind, "cancelled") && s_state == Cancelling) {
     prv_finish(VoiceCancelled, NULL);
   } else if (!strcmp(kind, "error")) {
