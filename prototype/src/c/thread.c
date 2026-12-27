@@ -105,7 +105,7 @@ static void appeared(Window *window) {
 #define BUBBLE_R 8
 #define TG_IN_BUBBLE GColorWhite
 #define TG_OUT_BUBBLE GColorMintGreen
-#define TG_SELECT_RING GColorBlueMoon
+#define TG_SELECT_RING GColorBlack
 #define TG_BUBBLE_SHADOW GColorDarkGreen
 #define TG_TEXT GColorBlack
 static void fill_polygon(GContext *ctx, GPoint *points, int count, GColor color) {
@@ -150,8 +150,7 @@ static void draw_bubble(GContext *ctx, GRect r, bool outgoing, bool tail, bool s
 #ifdef PBL_COLOR
   if (selected) {
     // The selection ring is the bubble's own shape (tail included), 2px larger.
-    draw_bubble_shape(ctx, GRect(r.origin.x - 2, r.origin.y - 2, r.size.w + 4, r.size.h + 4), outgoing, tail,
-                      TG_SELECT_RING);
+    draw_bubble_shape(ctx, grect_inset(r, GEdgeInsets(-2)), outgoing, tail, TG_SELECT_RING);
   } else {
     // A 1px darker edge under each bubble, like Telegram's soft shadow.
     draw_bubble_shape(ctx, GRect(r.origin.x, r.origin.y + 1, r.size.w, r.size.h), outgoing, tail,
@@ -256,9 +255,13 @@ static void draw(GContext *ctx, const Layer *cell, MenuIndex *index, void *data)
   if (index->row == s_count && can_compose()) {
     bool selected = menu_cell_layer_is_highlighted(cell);
     GRect bar = GRect(SIDE, 3, r.size.w - 2 * SIDE, COMPOSE_H - 7);
-    graphics_context_set_fill_color(ctx, selected ? TG_SELECT_RING : GColorWhite);
+    if (selected) {
+      graphics_context_set_fill_color(ctx, TG_SELECT_RING);
+      graphics_fill_rect(ctx, grect_inset(bar, GEdgeInsets(-2)), 16, GCornersAll);
+    }
+    graphics_context_set_fill_color(ctx, GColorWhite);
     graphics_fill_rect(ctx, bar, 14, GCornersAll);
-    graphics_context_set_text_color(ctx, selected ? GColorWhite : GColorBlack);
+    graphics_context_set_text_color(ctx, GColorBlack);
     graphics_draw_text(ctx, "Reply", fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
         GRect(SIDE, 6, bar.size.w, 24), GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
     return;
