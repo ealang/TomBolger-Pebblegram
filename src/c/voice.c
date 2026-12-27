@@ -148,6 +148,8 @@ static void prv_end(VoiceState next) {
   }
   // Select or Back can beat the first phone packet. prv_send waits for its ID.
   prv_reason(cancel ? "cancel" : "finish");
+  // Notify immediately, not after the phone returns the last words.
+  if (next == AtLimit) s_handler(VoiceLimitReached, NULL, s_context);
 }
 
 void voice_stop(void) {
@@ -294,7 +296,6 @@ bool voice_inbox(DictionaryIterator *iter) {
       prv_cancel_timer(&s_deadline);
       s_state = Ready;
       if (s_dismissal != VoiceNoWindow) voice_window_status("Time limit\nSelect to send\nBack to cancel");
-      s_handler(VoiceLimitReached, NULL, s_context);
     } else {
       prv_finish(s_state == Cancelling ? VoiceCancelled : VoiceCompleted, NULL);
     }

@@ -79,7 +79,10 @@ static void layout(void *context) {
 static void event(VoiceEvent kind, const char *text, void *context) {
   switch (kind) {
     case VoiceStarted: return;
-    case VoiceLimitReached: quote_limit_reached(); return;
+    case VoiceLimitReached:
+      vibes_short_pulse();
+      quote_limit_reached();
+      return;
     case VoiceText:
       if (*text) s_text = true;
       quote_preview(text);

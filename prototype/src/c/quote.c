@@ -12,6 +12,7 @@ static Window *s_window;
 static Layer *s_title;
 static const char *s_label;
 static char s_preview[96];
+static bool s_at_limit;
 #define TITLE_PAD PBL_IF_ROUND_ELSE(66, 8)
 #define TITLE_FONT fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD)
 // Round text already has a top inset; put the header inside it.
@@ -35,7 +36,7 @@ static void title(const char *label) {
 // Keep only a single line here. Deltas can continue a word, so never
 // insert a separator between them.
 void quote_preview(const char *delta) {
-  if (!s_window) return;
+  if (!s_window || s_at_limit) return;
   size_t used = strlen(s_preview), add = strlen(delta);
   if (add >= sizeof(s_preview)) {
     delta += add - (sizeof(s_preview) - 1);
@@ -66,7 +67,9 @@ void quote_preview(const char *delta) {
 }
 
 void quote_limit_reached(void) {
-  if (s_window) title("Select to send");
+  if (!s_window) return;
+  s_at_limit = true;  // Don't let the last transcript fragment replace the prompt.
+  title("Select to send");
 }
 
 bool quote_active(void) { return s_window != NULL; }
@@ -120,6 +123,7 @@ bool quote_open(void) {
   if (!s_title) return false;
   s_window = window;
   s_preview[0] = 0;
+  s_at_limit = false;
   layer_set_update_proc(s_title, header);
   layer_add_child(root, s_title);
   title("Quote reply");

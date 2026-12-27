@@ -20,9 +20,9 @@ void voice_deinit(void);  // App shutdown: no callback.
 // A local failure can precede Started. The terminal callback releases the
 // recorder; closing the window does not. DismissOnStop needs a window below it.
 bool voice_record(VoiceHandler handler, void *context);
-// VoiceLimitReached: the mic stopped and the draft is ready. Select/Back
-// still decide whether to accept it. VoiceNoWindow hosts supply that UI
-// and call voice_stop / voice_cancel.
+// VoiceLimitReached: the mic stopped, but more VoiceText may follow.
+// Select/Back still decide whether to accept the draft. VoiceNoWindow
+// hosts supply that UI and call voice_stop / voice_cancel.
 bool voice_record_with_policy(VoiceDismissal policy, VoiceHandler handler, void *context);
 void voice_stop(void);    // Select: stop the mic and drain the last words.
 bool voice_cancel(void);  // Back: discard and await cleanup. False if already idle.
