@@ -97,9 +97,15 @@ static void select_click(ClickRecognizerRef recognizer, void *context) {
   voice_stop();
 }
 
-static void back_click(ClickRecognizerRef recognizer, void *context) {
-  quote_detach();
+void quote_resume_reader(void) {
+  if (!s_window) return;
+  remove_banner();
   reader_resume();
+}
+
+static void back_click(ClickRecognizerRef recognizer, void *context) {
+  quote_resume_reader();
+  voice_cancel();
 }
 
 static void clicks(void *context) {

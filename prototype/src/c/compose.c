@@ -77,18 +77,24 @@ static void layout(void *context) {
 }
 
 static void confirm(const char *choice) {
-  if (choice && !strcmp(choice, "Send")) send(NULL);
-  else release("");
+  if (choice && !strcmp(choice, "Send")) {
+    quote_close();
+    send(NULL);
+  } else {
+    quote_resume_reader();
+    release("");
+  }
 }
 
 static void event(VoiceEvent kind, const char *text, void *context) {
   switch (kind) {
     case VoiceStarted: return;
     case VoiceTimedOut:
-      quote_close();
       vibes_short_pulse();
-      if (!s_text) release("Nothing to send");
-      else if (!confirm_reply_open(confirm)) release("Not sent");
+      // Keep the reader under the menu until the user chooses Send.
+      if (s_text && confirm_reply_open(confirm)) return;
+      quote_resume_reader();
+      release(s_text ? "Not sent" : "Nothing to send");
       return;
     case VoiceText:
       if (*text) s_text = true;
