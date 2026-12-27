@@ -3,6 +3,7 @@ var realtime = require('./realtime_transcription');
 var KEY_KEY = 'tsd_openai_key';
 var MODEL_KEY = 'tsd_openai_model';
 var DEFAULT_MODEL = 'gpt-live-transcribe';
+var IDLE_MS = 930000; // 15 min without audio, plus time for the watch's end command.
 
 function hasKey() { return !!localStorage.getItem(KEY_KEY); }
 
@@ -83,19 +84,30 @@ function init(options) {
     if (active) {
       active.listening = true;
       active.starts++;
+      active.lastAudio = Date.now();
       return;
     }
     var s = {id: ++nextId, serial: 0, listening: true, starts: 1};
     active = s;
-    // Bound abandoned sessions if the watch exits without its end command.
-    s.timer = setTimeout(function() { end(s, 'error', 'Recording timed out'); }, 630000);
+    // A lost end command looks like a notification pause. Bound idle time,
+    // not recording length. Avoid allocating a timer per audio packet.
+    s.lastAudio = Date.now();
+    function checkIdle() {
+      if (active !== s || s.command) return;
+      var remaining = IDLE_MS - (Date.now() - s.lastAudio);
+      if (remaining <= 0) return end(s, 'error', 'No microphone audio');
+      s.timer = setTimeout(checkIdle, remaining);
+    }
+    s.timer = setTimeout(checkIdle, IDLE_MS);
     publish(s, 'started');
     s.provider = realtime.start(provider, e && e.sampleRate, function(kind, text) {
       providerEvent(s, kind, text);
     });
   });
   Pebble.addEventListener('audiostream', function(e) {
-    if (active && active.listening) active.provider.write(e.data);
+    if (!active || !active.listening) return;
+    active.lastAudio = Date.now();
+    active.provider.write(e.data);
   });
   Pebble.addEventListener('audiostreamstop', function() {
     if (!active) return;

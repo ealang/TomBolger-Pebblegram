@@ -21,24 +21,35 @@ function watchSettings(prefs) {
     return /^[0-3]$/.test(String(value)) ? Number(value) : fallback;
   }
   // Older settings pages stored TextBold as '0' or '1'.
-  function bold(value, fallback) {
+  function flag(value, fallback) {
     return value == null ? fallback : Number(Number(value) === 1);
   }
   return {BubbleSize:size(prefs.BubbleSize, 1), TextSize:size(prefs.TextSize, 2),
-    BubbleBold:bold(prefs.BubbleBold, 0), TextBold:bold(prefs.TextBold, 1),
+    BubbleBold:flag(prefs.BubbleBold, 0), TextBold:flag(prefs.TextBold, 1),
+    LimitVoice:flag(prefs.LimitVoice, 1),
     QuickReplies:typeof prefs.QuickReplies === 'string' ? prefs.QuickReplies : ''};
 }
 
 function status(text) { radio({Type:'status', Text:text}); }
 
 function sendMessage(chat, text, reply, quick) {
-  if (!text || !text.trim() || text.length > 4096) return status('Not sent');
+  if (!text || !text.trim()) return status('Not sent');
   var account = feed;
-  account.send(chat, quick ? text.trim() : settings.signedMessage(text.trim(), saved()), reply).then(function() {
-    if (account === feed) status('Sent');
-  }, function() {
-    if (account === feed) status('Send unconfirmed');
-  });
+  var parts = quick ? [text.trim()] : settings.messageParts(text.trim(), saved());
+  // Wait for each Telegram result. Never retry an ambiguous send or send
+  // the rest of a draft after a logout or a failed part.
+  function next(i) {
+    if (account !== feed) return;
+    account.send(chat, parts[i], reply).then(function() {
+      if (account !== feed) return;
+      if (i + 1 < parts.length) next(i + 1);
+      else status('Sent');
+    }, function() {
+      if (account === feed) status(parts.length === 1 ? 'Send unconfirmed' :
+        'Check part ' + (i + 1) + '/' + parts.length);
+    });
+  }
+  next(0);
 }
 
 var photos;

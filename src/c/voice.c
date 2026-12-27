@@ -1,12 +1,13 @@
 #include "voice.h"
 #include "voice_window.h"
 
-#define MAX_SESSION_MS (10 * 60 * 1000)
+#define MAX_SESSION_MS (15 * 60 * 1000)
 #define FINISH_MS 24000
 #define CANCEL_MS 8000
 
 static enum { Off, Standalone, Shared } s_mode;
-static enum { Idle, Recording, Finishing, Cancelling } s_state;
+typedef enum { Idle, Recording, Finishing, Cancelling, AtLimit, Ready } VoiceState;
+static VoiceState s_state;
 static VoiceHandler s_handler;
 static VoiceDismissal s_dismissal;
 static void *s_context;
@@ -18,6 +19,11 @@ static bool s_has_parent, s_cleanup_pending;
 static AppTimer *s_deadline, *s_retry, *s_mic_retry;
 static bool s_mic_requested;
 static bool s_cold_start = true;
+static bool s_limit_enabled = true;
+
+void voice_set_limit_enabled(bool enabled) {
+  s_limit_enabled = enabled;
+}
 
 static void prv_cancel_timer(AppTimer **timer) {
   if (*timer) app_timer_cancel(*timer);
@@ -109,26 +115,30 @@ static void prv_error(const char *why) {
   prv_finish(VoiceError, why);
 }
 
+static void prv_end(VoiceState next);
+
 static void prv_timeout(void *context) {
   s_deadline = NULL;
-  if (s_state == Recording) prv_error("Recording time limit reached.");
-  else if (s_state == Cancelling) prv_error("Cancellation timed out.");
+  if (s_state == Recording) {
+    // A deadline can stop the microphone but cannot authorize a send.
+    prv_end(AtLimit);
+  } else if (s_state == Cancelling) prv_error("Cancellation timed out.");
   else prv_error("Transcription timed out.");
 }
 
-static void prv_end(bool cancel) {
+static void prv_end(VoiceState next) {
+  bool cancel = next == Cancelling;
   if (s_state == Recording && !s_session && !s_starts && !s_mic_requested) {
     // Busy mic or cold-start retry: there was no accepted stream to drain.
     prv_finish(cancel ? VoiceCancelled : VoiceCompleted, NULL);
     return;
   }
-  s_state = cancel ? Cancelling : Finishing;
+  s_state = next;
   prv_stop_mic();
-  // Only Select reveals the result. On Back, keep the current view until
-  // cleanup is acknowledged so the host can exit without flashing review.
+  // On timeout keep the window open for an explicit Select or Back.
   if (!cancel && s_dismissal != VoiceNoWindow) {
-    if (s_has_parent && s_dismissal == VoiceDismissOnStop) voice_window_close();
-    else voice_window_finalizing();
+    if (next == Finishing && s_has_parent && s_dismissal == VoiceDismissOnStop) voice_window_close();
+    else voice_window_status("Finalizing...");
   }
   prv_cancel_timer(&s_deadline);
   s_deadline = app_timer_register(cancel ? CANCEL_MS : FINISH_MS, prv_timeout, NULL);
@@ -141,12 +151,18 @@ static void prv_end(bool cancel) {
 }
 
 void voice_stop(void) {
-  if (s_state == Recording) prv_end(false);
+  if (s_state == Recording) prv_end(Finishing);
+  else if (s_state == Ready) prv_finish(VoiceCompleted, NULL);
+  else if (s_state == AtLimit) {
+    s_state = Finishing;
+    if (s_has_parent && s_dismissal == VoiceDismissOnStop) voice_window_close();
+  }
 }
 
 bool voice_cancel(void) {
   if (s_state == Idle) return false;
-  if (s_state != Cancelling) prv_end(true);
+  if (s_state == Ready) prv_finish(VoiceCancelled, NULL);
+  else if (s_state != Cancelling) prv_end(Cancelling);
   return true;
 }
 
@@ -219,7 +235,7 @@ bool voice_record_with_policy(VoiceDismissal policy, VoiceHandler handler, void 
     prv_error("This needs watch firmware 4.44.3 or newer.");
   } else if (policy != VoiceNoWindow && !voice_window_open()) {
     prv_error("Could not open recorder.");
-  } else if (!(s_deadline = app_timer_register(MAX_SESSION_MS, prv_timeout, NULL))) {
+  } else if (s_limit_enabled && !(s_deadline = app_timer_register(MAX_SESSION_MS, prv_timeout, NULL))) {
     prv_error("Could not start recording timer.");
   } else {
     prv_mic_try(NULL);
@@ -272,8 +288,16 @@ bool voice_inbox(DictionaryIterator *iter) {
   } else if (!strcmp(kind, "text") && text) {
     if (s_state == Recording && s_dismissal != VoiceNoWindow) voice_window_append(text);
     s_handler(VoiceText, text, s_context);
-  } else if (!strcmp(kind, "completed") && (s_state == Finishing || s_state == Cancelling)) {
-    prv_finish(s_state == Cancelling ? VoiceCancelled : VoiceCompleted, NULL);
+  } else if (!strcmp(kind, "completed") &&
+             (s_state == Finishing || s_state == Cancelling || s_state == AtLimit)) {
+    if (s_state == AtLimit) {
+      prv_cancel_timer(&s_deadline);
+      s_state = Ready;
+      if (s_dismissal != VoiceNoWindow) voice_window_status("Time limit\nSelect to send\nBack to cancel");
+      s_handler(VoiceLimitReached, NULL, s_context);
+    } else {
+      prv_finish(s_state == Cancelling ? VoiceCancelled : VoiceCompleted, NULL);
+    }
   } else if (!strcmp(kind, "cancelled") && s_state == Cancelling) {
     prv_finish(VoiceCancelled, NULL);
   } else if (!strcmp(kind, "error")) {

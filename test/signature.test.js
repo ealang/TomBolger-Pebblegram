@@ -22,3 +22,13 @@ test('never truncate the message to fit a signature', () => {
   assert.equal(signedMessage(text, {Signature: 'x'}), text + ' x');
   assert.equal(signedMessage(text, {Signature: 'xx'}), text);
 });
+
+test('message boundaries: exact fit, overflow, multibyte characters and no spaces', () => {
+  const {messageParts} = require('../src/pkjs/config');
+  const exact = 'a'.repeat(4096);
+  assert.deepEqual(messageParts(exact), [exact]);
+  assert.deepEqual(messageParts(exact + 'b'), [exact, 'b [voice dictated]']);
+  const lead = '文'.repeat(4095);
+  assert.deepEqual(messageParts(lead + '🌍語', {Signature:''}), [lead, '🌍語']);
+  assert.deepEqual(messageParts(lead + ' more words', {Signature:'ok'}), [lead, 'more words ok']);
+});

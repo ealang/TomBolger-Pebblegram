@@ -79,6 +79,7 @@ static void layout(void *context) {
 static void event(VoiceEvent kind, const char *text, void *context) {
   switch (kind) {
     case VoiceStarted: return;
+    case VoiceLimitReached: quote_limit_reached(); return;
     case VoiceText:
       if (*text) s_text = true;
       quote_preview(text);
@@ -173,6 +174,8 @@ bool compose_failed(DictionaryIterator *out, AppMessageResult result) {
 bool compose_receive(DictionaryIterator *in) {
 #ifdef LIVE_MIC
   if (voice_inbox(in)) return true;
+  Tuple *limit = dict_find(in, MESSAGE_KEY_LimitVoice);
+  if (limit) voice_set_limit_enabled(limit->value->uint8 != 0);
 #endif
   Tuple *replies = dict_find(in, MESSAGE_KEY_QuickReplies);
   if (replies && replies->type == TUPLE_CSTRING) quick_replies_set(replies->value->cstring);

@@ -124,8 +124,7 @@ var config = [
       {type: 'heading', defaultValue: 'Long voice messages (prototype)'},
       {
         type: 'text',
-        defaultValue: 'On Pebble Time 2 and Round 2, Voice records for as long as you like (up to 10 minutes) ' +
-          'and shows a live transcript from OpenAI, instead of Pebble dictation. It needs an OpenAI API key. ' +
+        defaultValue: 'On Pebble Time 2 and Round 2, Voice shows a live transcript from OpenAI, instead of Pebble dictation. It needs an OpenAI API key. ' +
           'The key is kept on this phone only. Leave the field blank to keep the saved key; enter "none" to remove it.'
       },
       {
@@ -147,13 +146,33 @@ var config = [
   {type: 'submit', defaultValue: 'Save'}
 ];
 
+var MESSAGE_LIMIT = 4096;
+
+// Prefer a word break, but make progress even for text without spaces.
+// JS counts UTF-16 units, so don't cut an emoji's surrogate pair in half.
+function messageParts(text, settings) {
+  var parts = [];
+  while (text.length > MESSAGE_LIMIT) {
+    var cut = MESSAGE_LIMIT;
+    while (cut > 0 && !/\s/.test(text[cut])) cut--;
+    if (!cut) {
+      cut = MESSAGE_LIMIT;
+      if (/[\uD800-\uDBFF]/.test(text[cut - 1])) cut--;
+    }
+    parts.push(text.slice(0, cut).trim());
+    text = text.slice(cut).replace(/^\s+/, '');
+  }
+  parts.push(signedMessage(text, settings));
+  return parts;
+}
+
 function signedMessage(text, settings) {
   var signature = settings && settings.Signature;
   signature = typeof signature === 'string' ? signature.trim() : DEFAULT_SIGNATURE;
   if (!signature) return text;
   var signed = text.replace(/\s+$/, '') + ' ' + signature;
   // Never cut off the end of a dictation to fit the Telegram message limit.
-  return signed.length <= 4096 ? signed : text;
+  return signed.length <= MESSAGE_LIMIT ? signed : text;
 }
 
 function voiceKeyItem() {
@@ -244,6 +263,7 @@ function appearancePayload(settings, messageKeys) {
 module.exports = {
   config: config,
   signedMessage: signedMessage,
+  messageParts: messageParts,
   pageScript: pageScript,
   setVoiceKeySaved: setVoiceKeySaved,
   forgetVoiceKey: forgetVoiceKey,

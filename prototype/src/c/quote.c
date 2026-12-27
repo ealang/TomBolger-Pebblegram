@@ -65,6 +65,10 @@ void quote_preview(const char *delta) {
   title(*s_preview ? s_preview : "Quote reply");
 }
 
+void quote_limit_reached(void) {
+  if (s_window) title("Select to send");
+}
+
 bool quote_active(void) { return s_window != NULL; }
 
 static void remove_banner(void) {

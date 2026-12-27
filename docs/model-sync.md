@@ -10,9 +10,16 @@ Select **Reply** at the bottom of a chat, or hold a message to
 dictate a quoted reply. Time 2 and Round 2 stream transcription; other
 targets use native dictation. The watch snapshots chat and message IDs
 before recording and authorizes delivery only after completion. The phone
-consumes the draft once, appends the configured signature if it fits, and
-does not retry an ambiguous Telegram send. Check the conversation before
-resending if the header says **Send unconfirmed**.
+consumes the draft once and sends parts of up to 4,096 UTF-16 units in
+sequence, keeping the original reply target and signing only the last part
+if it fits. **Check part N/M** means part N is unconfirmed and later parts
+were not attempted. Check the chat before resending; there is no automatic retry.
+
+The optional 15-minute watch timer stops capture and drains the tail without
+authorizing delivery. Select accepts the draft; Back discards it. The phone
+has one live session, shared across notification pauses. Its separate cleanup
+timer expires only after 15 minutes 30 seconds without microphone packets,
+in case the end command never arrives. Neither timer detects silent speech.
 
 Chat bubbles and full messages have independent size and bold settings
 (Gothic 14, 18, 24 or 28). Bubbles default to Medium Regular (18); the reader

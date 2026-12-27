@@ -19,7 +19,9 @@ Pebblegram brings Telegram to Pebble watches with a PebbleKit JS Telegram client
 - Opens full messages with a tap or short Select, and starts a voice quote reply with a long press or hold on Select. On Time 2 and Round 2 you can also hold Select or touch and hold inside the full message to start a quote reply at your current reading position. Scroll the original while the header shows the latest words. Select returns to chat and sends once the last words arrive. Back cancels dictation and keeps your place in the message; Back again returns to chat.
 - Composes directly by voice: [live transcription](https://github.com/ealang/pebble-live-transcription-demo) on Emery and Gabbro, system dictation on the other supported watches. When composing from **Reply**, Back cancels and Select returns to the chat immediately. The message sends when the last words arrive.
 - Hold **Reply** by touch or with Select to choose a quick reply. Add up to 12 in settings, one per line (80 UTF-8 bytes each). Selecting sends immediately without a signature; Back cancels. With no replies configured (the default), holding starts voice instead.
-- Appends `[voice dictated]` to dictated messages and replies. Edit **Voice message signature** in Pebblegram settings or clear it to turn it off. If the signature would exceed Telegram's message limit, the message goes out without it.
+- Live dictation stops after 15 minutes by default. Select sends the finished draft; Back discards it. Turn off **Stop live dictation after 15 minutes** in settings to remove the app timer.
+- Long dictations split into consecutive Telegram messages. Keep Pebblegram open until **Sent**; if a part is unconfirmed, check the chat before resending.
+- Appends `[voice dictated]` to the last part of a dictated message or reply. Edit **Voice message signature** in Pebblegram settings or clear it to turn it off. If the signature would exceed Telegram's message limit, the message goes out without it.
 - Supports tap, hold, drag and swipe-back touch gestures on touch watches
 - Displays existing Telegram reactions and reply context
 - Loads older messages on demand

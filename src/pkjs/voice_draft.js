@@ -2,7 +2,6 @@
 var voice = require('./voice');
 var KEY_KEY = 'pebblegram.voice.openaiKey';
 var MODEL_KEY = 'pebblegram.voice.openaiModel';
-var MAX_TEXT = 4096;
 var ready = null;
 
 function enabled() { return !!localStorage.getItem(KEY_KEY); }
@@ -29,19 +28,18 @@ function applySettings(settings) {
 // One dictation at a time. The watch only authorizes delivery after its
 // matching completion; never send directly from a provider callback.
 function init(send) {
-  var text = '';
+  var fragments = [];
   voice.init({
     key: function() { return localStorage.getItem(KEY_KEY); },
     model: model,
     send: send,
     onEvent: function(kind, fragment) {
       if (kind === 'text') {
-        // Keep one extra character to distinguish overflow from an exact fit.
-        if (text.length <= MAX_TEXT) text = (text + fragment).slice(0, MAX_TEXT + 1);
+        fragments.push(fragment);
         return;
       }
-      ready = kind === 'completed' ? text : null;
-      text = '';
+      ready = kind === 'completed' ? fragments.join('') : null;
+      fragments = [];
     }
   });
 }
@@ -50,7 +48,6 @@ function deliver(chatId, replyTo, sendMessage, status) {
   var text = ready;
   ready = null;
   if (text === null || !chatId) return status('Voice draft unavailable');
-  if (text.length > MAX_TEXT) return status('Too long. Not sent.');
   if (!text.trim()) return status('Nothing to send');
   sendMessage(chatId, text.trim(), replyTo);
 }

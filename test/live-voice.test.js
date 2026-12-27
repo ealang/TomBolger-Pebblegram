@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 function mock(t) {
-  t.mock.timers.enable({apis: ['setTimeout']});
+  t.mock.timers.enable({apis: ['setTimeout', 'Date']});
   const events = {}, requests = [], sockets = [], radio = [], telegram = [];
   const storage = new Map([
     ['pebblegram.voice.openaiKey', 'fake-key'],
@@ -80,6 +80,7 @@ function mock(t) {
   }
   return {start, resume, ack, requests, radio, telegram, keys, app, storage,
     flush() { while (pending) ack(); },
+    audio() { fire('audiostream', {data: new Uint8Array(3200)}); },
     stop() { fire('audiostreamstop'); },
     end(reason, id = 1, count = 1) {
       command({LIVE_VOICE_END: reason, LIVE_VOICE_STREAM: id, LIVE_VOICE_INDEX: count});
@@ -133,9 +134,9 @@ test('cancelled audio and late socket callbacks cannot leak into the next messag
   assert.deepEqual(w.telegram, [['chat', 'Only this ✓', 39]]);
 });
 
-test('provider timeout, empty or oversized drafts never send partial text', t => {
+test('provider timeout and empty drafts never send partial text', t => {
   const w = mock(t);
-  for (const [i, text] of ['partial', '  ', 'a'.repeat(4097)].entries()) {
+  for (const [i, text] of ['partial', '  '].entries()) {
     const ws = w.start();
     ws.text(text);
     w.end('finish', i + 1);
@@ -148,7 +149,7 @@ test('provider timeout, empty or oversized drafts never send partial text', t =>
     w.flush();
     assert.deepEqual(w.telegram, []);
   }
-  assert.match(w.radio.at(-1).Text, /Too long/);
+  assert.match(w.radio.at(-1).Text, /Nothing to send/);
 });
 
 test('voice takes priority over queued photos, not in-flight writes, without duplicating text on retry', t => {
@@ -187,4 +188,99 @@ test('an undelivered draft is superseded by the next recording before quote deli
   }
   w.deliver();
   assert.deepEqual(w.telegram, [['chat', 'Second take with tail [voice dictated]', 39]]);
+});
+
+test('a long quoted draft waits for approval, then sends in order with one signature', async t => {
+  const w = mock(t);
+  const pending = [];
+  w.app.feed.send = (...args) => {
+    w.telegram.push(args);
+    return new Promise(resolve => pending.push(resolve));
+  };
+  const ws = w.start();
+  const words = 'Hello '.repeat(1500);
+  ws.text(words);
+  w.stop();
+  w.end('finish');
+  ws.text('final words');
+  ws.complete();
+  w.flush();
+  assert.deepEqual(w.telegram, []);
+  w.deliver();
+  w.deliver();
+  for (let i = 1; i <= 3; ++i) {
+    assert.equal(w.telegram.length, i);
+    const [peer, text, quote] = w.telegram[i - 1];
+    assert.equal(peer, 'chat');
+    assert.equal(quote, 39);
+    assert.ok(text.length <= 4096);
+    pending.shift()();
+    await Promise.resolve();
+  }
+  w.flush();
+  assert.equal(w.telegram.map(m => m[1]).join(' '), words + 'final words [voice dictated]');
+  assert.equal(w.radio.at(-1).Text, 'Sent');
+});
+
+test('stop at an unconfirmed part without retrying or skipping ahead', async t => {
+  const w = mock(t);
+  w.app.feed.send = (...args) => {
+    w.telegram.push(args);
+    return w.telegram.length === 2 ? Promise.reject(new Error('timeout')) : Promise.resolve();
+  };
+  const ws = w.start();
+  ws.text('a'.repeat(8193));
+  w.stop();
+  w.end('finish');
+  ws.complete();
+  w.flush();
+  w.deliver();
+  await new Promise(setImmediate);
+  w.flush();
+  assert.equal(w.telegram.length, 2);
+  assert.equal(w.radio.at(-1).Text, 'Check part 2/3');
+});
+
+test('continued microphone data survives beyond 15 min; a lost end eventually releases the socket', t => {
+  const w = mock(t);
+  const ws = w.start();
+  for (let i = 0; i < 20; ++i) {
+    t.mock.timers.tick(60000);
+    w.audio();
+  }
+  assert.ok(!ws.closed);
+  ws.text('old');
+  w.stop();
+  t.mock.timers.tick(930001);
+  w.flush();
+  assert.equal(ws.closed, true);
+  assert.equal(w.radio.at(-1).LIVE_VOICE_EVENT, 'error');
+  const next = w.start();
+  next.text('new');
+  w.stop();
+  w.end('finish', 2);
+  next.complete();
+  w.flush();
+  w.deliver();
+  assert.deepEqual(w.telegram, [['chat', 'new [voice dictated]', 39]]);
+});
+
+test('changing accounts while sending cannot redirect pending parts', async t => {
+  const w = mock(t);
+  let resolve;
+  w.app.feed.send = (...args) => {
+    w.telegram.push(args);
+    return new Promise(done => { resolve = done; });
+  };
+  const ws = w.start();
+  ws.text('word '.repeat(1100));
+  w.stop();
+  w.end('finish');
+  ws.complete();
+  w.flush();
+  w.deliver();
+  w.app.feed = {send() { assert.fail('sent to a different account'); }};
+  resolve();
+  await new Promise(setImmediate);
+  assert.equal(w.telegram.length, 1);
 });
