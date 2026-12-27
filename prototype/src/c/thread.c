@@ -108,16 +108,6 @@ static void appeared(Window *window) {
 #define TG_SELECT_RING GColorBlack
 #define TG_BUBBLE_SHADOW GColorDarkGreen
 #define TG_TEXT GColorBlack
-static void fill_polygon(GContext *ctx, GPoint *points, int count, GColor color) {
-  GPathInfo info = {(uint32_t)count, points};
-  GPath *path = gpath_create(&info);
-  if (!path) {
-    return;
-  }
-  graphics_context_set_fill_color(ctx, color);
-  gpath_draw_filled(ctx, path);
-  gpath_destroy(path);
-}
 static void draw_ticks(GContext *ctx, int x, int y, int count, GColor color) {
   graphics_context_set_stroke_color(ctx, color);
   for (int i = 0; i < count; i++) {
@@ -126,39 +116,48 @@ static void draw_ticks(GContext *ctx, int x, int y, int count, GColor color) {
     graphics_draw_line(ctx, GPoint(ox + 2, y + 6), GPoint(ox + 7, y + 1));
   }
 }
-static void draw_bubble_shape(GContext *ctx, GRect r, bool outgoing, bool tail, GColor fill) {
-  GCornerMask corners = GCornersAll;
-  if (tail) {
-    corners &= outgoing ? ~GCornerBottomRight : ~GCornerBottomLeft;
-  }
+#ifdef PBL_COLOR
+static void draw_bubble_shape(GContext *ctx, GRect r, bool outgoing, GColor fill, bool outline) {
   graphics_context_set_fill_color(ctx, fill);
+  if (outline) r = grect_inset(r, GEdgeInsets(-2));
+  GCornerMask corners = GCornersAll & ~(outgoing ? GCornerBottomRight : GCornerBottomLeft);
   graphics_fill_rect(ctx, r, BUBBLE_R, corners);
-  if (tail) {
-    int b = r.origin.y + r.size.h - 1;
-    if (outgoing) {
-      int e = r.origin.x + r.size.w;
-      GPoint pts[4] = {{e - 2, b - 9}, {e - 2, b}, {e + 5, b}, {e + 1, b - 3}};
-      fill_polygon(ctx, pts, 4, fill);
-    } else {
-      int e = r.origin.x;
-      GPoint pts[4] = {{e + 1, b - 9}, {e + 1, b}, {e - 6, b}, {e - 2, b - 3}};
-      fill_polygon(ctx, pts, 4, fill);
-    }
+
+  // Mirror the tail around the bubble edge. Lift the outline's diagonal
+  // so expanding the bottom edge doesn't leave the tip exposed.
+  int edge = outgoing ? r.origin.x + r.size.w - 1 : r.origin.x;
+  int dir = outgoing ? 1 : -1;
+  int bottom = r.origin.y + r.size.h - 1;
+  int lift = outline ? 3 : 0;
+  GPoint pts[] = {
+    {edge + 2 * dir, bottom - 3 - lift},
+    {edge - dir, bottom - 9 - lift},
+    {edge - dir, bottom},
+    {edge + 6 * dir, bottom},
+    {edge + 6 * dir, bottom - lift},
+  };
+  GPathInfo info = {outline ? 5 : 4, pts};
+  GPath *path = gpath_create(&info);
+  if (path) {
+    gpath_draw_filled(ctx, path);
+    gpath_destroy(path);
   }
 }
-static void draw_bubble(GContext *ctx, GRect r, bool outgoing, bool tail, bool selected) {
+#endif
+
+static void draw_bubble(GContext *ctx, GRect r, bool outgoing, bool selected) {
 #ifdef PBL_COLOR
   if (selected) {
-    // The selection ring is the bubble's own shape (tail included), 2px larger.
-    draw_bubble_shape(ctx, grect_inset(r, GEdgeInsets(-2)), outgoing, tail, TG_SELECT_RING);
+    draw_bubble_shape(ctx, r, outgoing, TG_SELECT_RING, true);
   } else {
     // A 1px darker edge under each bubble, like Telegram's soft shadow.
-    draw_bubble_shape(ctx, GRect(r.origin.x, r.origin.y + 1, r.size.w, r.size.h), outgoing, tail,
-                      TG_BUBBLE_SHADOW);
+    draw_bubble_shape(ctx, GRect(r.origin.x, r.origin.y + 1, r.size.w, r.size.h), outgoing,
+                      TG_BUBBLE_SHADOW, false);
   }
-  draw_bubble_shape(ctx, r, outgoing, tail, outgoing ? TG_OUT_BUBBLE : TG_IN_BUBBLE);
+  draw_bubble_shape(ctx, r, outgoing, outgoing ? TG_OUT_BUBBLE : TG_IN_BUBBLE, false);
 #else
-  draw_bubble_shape(ctx, r, outgoing, false, TG_IN_BUBBLE);
+  graphics_context_set_fill_color(ctx, TG_IN_BUBBLE);
+  graphics_fill_rect(ctx, r, BUBBLE_R, GCornersAll);
   graphics_context_set_stroke_color(ctx, TG_TEXT);
   graphics_draw_round_rect(ctx, r, BUBBLE_R);
   if (selected) {
@@ -259,9 +258,9 @@ static void draw(GContext *ctx, const Layer *cell, MenuIndex *index, void *data)
       graphics_context_set_fill_color(ctx, TG_SELECT_RING);
       graphics_fill_rect(ctx, grect_inset(bar, GEdgeInsets(-2)), 16, GCornersAll);
     }
-    graphics_context_set_fill_color(ctx, GColorWhite);
+    graphics_context_set_fill_color(ctx, selected ? PBL_IF_COLOR_ELSE(GColorBlueMoon, GColorBlack) : GColorWhite);
     graphics_fill_rect(ctx, bar, 14, GCornersAll);
-    graphics_context_set_text_color(ctx, GColorBlack);
+    graphics_context_set_text_color(ctx, selected ? GColorWhite : GColorBlack);
     graphics_draw_text(ctx, "Reply", fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
         GRect(SIDE, 6, bar.size.w, 24), GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
     return;
@@ -275,7 +274,7 @@ static void draw(GContext *ctx, const Layer *cell, MenuIndex *index, void *data)
   Bubble *b = &s_rows[index->row];
   bool out = b->flags & PG_OUTGOING;
   int x = out ? r.size.w - SIDE - b->width : SIDE;
-  draw_bubble(ctx, GRect(x, 3, b->width, b->height), out, true, menu_cell_layer_is_highlighted(cell));
+  draw_bubble(ctx, GRect(x, 3, b->width, b->height), out, menu_cell_layer_is_highlighted(cell));
   int y = 3;
   if (b->name[0]) {
     graphics_context_set_text_color(ctx, PBL_IF_COLOR_ELSE(GColorCobaltBlue, GColorBlack));
